@@ -320,7 +320,7 @@ function bankTypes(notice) {
 function categories(back, notice) {
   const again = saved => categories(back, saved);
   return budgetScreen('Categories', () => back(), notice, () => budgetApi('budget_categories?select=*&order=sort_order,name'), cats => {
-    const box = el('div', {}), err = main.querySelector('.err');
+    const box = el('div', { style: 'margin-top:20px' }), err = main.querySelector('.err');
     let saving = Promise.resolve();
     const move = (list, i, by) => {
       const a = cats.indexOf(list[i]), b = cats.indexOf(list[i + by]);

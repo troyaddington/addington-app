@@ -124,7 +124,7 @@ const accountRow = (a: Json) => ({ account_id: a.account_id, persistent_id: a.pe
 function transactionRow(t: Json) {
   const raw = t.original_description && t.original_description !== t.name ? t.original_description + ' | ' + t.name : t.name;
   return { id: t.transaction_id, pending_id: t.pending_transaction_id, account_id: t.account_id, date: t.date, amount: t.amount, raw,
-    merchant: t.merchant_name || t.name, category: t.personal_finance_category?.detailed ?? null, pending: t.pending };
+    merchant: t.merchant_name || t.name, category: t.personal_finance_category?.detailed ?? null, pending: t.pending, purchase_date: t.authorized_date ?? null };
 }
 
 async function syncItem(item: Json) {

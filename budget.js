@@ -105,11 +105,11 @@ async function budgetHome() {
   const now = monthStart(dayKey(new Date()));
   const month = budgetMonth || now;
   try {
-    const [members, cats, spent] = await Promise.all([budgetApi('members?select=user_id'), budgetApi('budget_categories?select=*&order=sort_order'),
-      budgetApi('rpc/month_spending', { method: 'POST', body: { p_month: month } })]);
+    const [members, cats, spent, alerts] = await Promise.all([budgetApi('members?select=user_id'), budgetApi('budget_categories?select=*&order=sort_order'),
+      budgetApi('rpc/month_spending', { method: 'POST', body: { p_month: month } }), loadSubAlerts()]);
     if (!box.isConnected) return;
     if (!members.length) box.replaceChildren(el('p', { className: 'note', textContent: 'This login has not been given access to the family budget yet.' }));
-    else renderBudget(box, cats, spent, month, now);
+    else { renderBudget(box, cats, spent, month, now); box.querySelector('.tiles').before(...subAlertCards(alerts, () => subscriptions())); }
   } catch (e) {
     if (!box.isConnected) return;
     box.replaceChildren();
@@ -407,7 +407,7 @@ const TX_FILTERS = {
   transfers: ['Transfers between our accounts', 'is_transfer=is.true'],
   all: ['Everything', '']
 };
-const TX_FIELDS = 'id,date,amount,merchant,bank_merchant,raw_merchant,category_id,flag,is_transfer,is_venmo,is_fee,alert,note,pending,periods_covered,account_id,accounts!inner(duplicate_of)';
+const TX_FIELDS = 'id,date,amount,merchant,bank_merchant,raw_merchant,category_id,flag,is_transfer,is_venmo,is_fee,alert,note,pending,periods_covered,covers_ahead,parts,split_idea,account_id,accounts!inner(duplicate_of)';
 const txAmount = t => (t.amount < 0 ? '+' : '') + money(Math.abs(t.amount));
 const txName = t => t.merchant || t.raw_merchant || 'Unknown';
 const accountName = id => { const a = byId(TX.accounts, id); return a ? a.name + (a.last4 ? ' ••' + a.last4 : '') : ''; };
@@ -423,6 +423,7 @@ function txStatus(t) {
 function txCard(t, onOpen) {
   const small = [fmtDate(t.date), txStatus(t), t.pending && 'pending', t.periods_covered > 1 && 'covers ' + t.periods_covered + ' months'].filter(Boolean).join(' · ');
   const b = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: txName(t) }), el('small', { textContent: small }),
+    ...(t.parts || []).map(p => el('small', { textContent: money(p.amount) + ' ' + p.name })),
     t.alert ? el('span', { className: 'pill pill-soon', textContent: t.alert }) : ''), el('b', { textContent: txAmount(t) }));
   b.addEventListener('click', onOpen);
   return b;
@@ -486,6 +487,10 @@ function txForm(t) {
   const facts = [['Amount', txAmount(t) + (t.amount < 0 ? ' in' : '')], ['Date', fmtDate(t.date)], ['Account', accountName(t.account_id)], ['Bank wording', t.raw_merchant]];
   main.append(el('dl', { className: 'facts' }, ...facts.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v })))));
   if (t.alert) main.append(el('p', {}, el('span', { className: 'pill pill-soon', textContent: t.alert })));
+  if (t.parts) main.append(el('dl', { className: 'facts' }, ...t.parts.map(p => el('div', {}, el('dt', { textContent: money(p.amount) }), el('dd', { textContent: p.name })))));
+  const quick = el('div', {});
+  main.append(quick);
+  quickLabels(t, quick);
 
   // One tap marks it, and a second tap undoes it.
   const marks = el('div', { className: 'rowbtns' }, ...['Reimbursed', 'Not my money'].map(flag => {
@@ -531,6 +536,57 @@ function txForm(t) {
   });
   main.append(form);
 }
+
+// For a company that bills many things under one name: say yes to a suggested split, or pick what the charge was.
+async function quickLabels(t, box) {
+  if (t.amount <= 0) return;
+  if (t.split_idea) {
+    const yes = el('button', { className: 'btn', textContent: 'Yes, split it' });
+    yes.addEventListener('click', () => busy(yes, 'Saving…', async () => {
+      await budgetApi('rpc/accept_split', { method: 'POST', body: { p_id: t.id } });
+      if (yes.isConnected) TX.back('Saved.');
+    }));
+    box.append(el('dl', { className: 'facts' }, ...t.split_idea.map(p => el('div', {}, el('dt', { textContent: money(p.amount) }), el('dd', { textContent: p.name })))), yes);
+  }
+  try {
+    const [group] = (await budgetApi('dated_groups?select=name,dated_rules(label,amount,category_id,parts)')).filter(g => txName(t).startsWith(g.name + ' –'));
+    if (!group || !box.isConnected) return;
+    const labels = {};
+    group.dated_rules.forEach(r => { if (r.label && !r.parts && !r.label.startsWith(group.name + ' –')) labels[r.label] = r.category_id; });
+    const pick = el('select', {}, el('option', { value: '', textContent: 'Choose' }), ...Object.keys(labels).sort().map(l => el('option', { value: l, textContent: l })));
+    pick.addEventListener('change', () => saveQuick(pick, async () => {
+      if (!pick.value) return;
+      await budgetApi('rpc/save_fix', { method: 'POST', body: { p_id: t.id, p_merchant: pick.value, p_category: labels[pick.value], p_transfer: false, p_periods: t.periods_covered, p_note: t.note, p_remember: 'no' } });
+      if (pick.isConnected) TX.back('Saved.');
+    }));
+    box.append(el('div', { className: 'evform' }, el('label', {}, 'What was it?', pick), el('p', { className: 'filenote' }, 'Not listed? Type a name below. To look it up, go to ',
+      el('a', { href: 'https://reportaproblem.apple.com', target: '_blank', rel: 'noopener', textContent: 'reportaproblem.apple.com' }), '.')));
+  } catch (e) { /* The full form below still works. */ }
+}
+
+async function saveQuick(pick, work) {
+  pick.disabled = true;
+  try { await work(); }
+  catch (e) {
+    if (!pick.isConnected) return;
+    const err = main.querySelector('.err');
+    if (e.message === 'auth') { budgetFailed(e, err); return; }
+    err.textContent = 'That did not save. Check your signal and try again.';
+    pick.value = '';
+  }
+  pick.disabled = false;
+}
+
+// Subscriptions that look like they failed to bill or changed price.
+function subAlertCards(list, open) {
+  return list.map(a => {
+    const b = el('button', { className: 'hubcard over' }, el('span', { className: 'txt' }, el('b', { textContent: (a.kind === 'price' ? 'Possible price change: ' : 'Possible failed payment: ') + a.name }),
+      el('small', { textContent: a.kind === 'price' ? 'Was ' + money(a.old_amount) + ', but ' + money(a.new_amount) + ' was charged ' + fmtDate(a.charge_date) + '.' : money(a.old_amount) + ' usually bills around ' + fmtDate(a.due) + ', and no charge has shown up.' })));
+    b.addEventListener('click', open);
+    return b;
+  });
+}
+const loadSubAlerts = () => budgetApi('rpc/subscription_alerts', { method: 'POST', body: { p_today: dayKey(new Date()) } });
 
 // Links a purchase to the money someone sent for it.
 async function paidBy(t) {

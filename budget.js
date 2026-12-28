@@ -106,12 +106,11 @@ async function budgetHome(notice) {
   const now = monthStart(dayKey(new Date()));
   const month = budgetMonth || now;
   try {
-    const [members, cats, spent, alerts, look] = await Promise.all([budgetApi('members?select=user_id'), budgetApi('budget_categories?select=*&order=sort_order,name'),
-      budgetApi('rpc/month_spending', { method: 'POST', body: { p_month: month } }), loadSubAlerts(),
-      budgetApi('transactions?select=id,accounts!inner(duplicate_of)&accounts.duplicate_of=is.null&' + TX_FILTERS.look[1] + '&date=gte.' + month + '&date=lt.' + monthStart(month, 1))]);
+    const [members, cats, spent, alerts] = await Promise.all([budgetApi('members?select=user_id'), budgetApi('budget_categories?select=*&order=sort_order,name'),
+      budgetApi('rpc/month_spending', { method: 'POST', body: { p_month: month } }), loadSubAlerts()]);
     if (!box.isConnected) return;
     if (!members.length) { box.replaceChildren(el('p', { className: 'note', textContent: 'This login has not been given access to the family budget yet.' }), button('quiet', 'Sign out of Budget', budgetSignOut)); return; }
-    renderBudget(box, cats, spent, month, now, alerts, look.length);
+    renderBudget(box, cats, spent, month, now, alerts);
     if (month === now) comingUp(box.querySelector('.soon'));
   } catch (e) {
     if (!box.isConnected) return;
@@ -138,7 +137,7 @@ async function comingUp(box) {
   } catch (e) { /* Shown in full on the Bills screen, with its own message. */ }
 }
 
-function renderBudget(box, cats, spent, month, now, alerts, look) {
+function renderBudget(box, cats, spent, month, now, alerts) {
   const used = id => Number((spent.find(s => s.category_id === id) || {}).spent || 0);
   const home = cats.filter(c => !c.is_business);
   const target = home.reduce((sum, c) => sum + Number(c.monthly_target || 0), 0);
@@ -156,8 +155,7 @@ function renderBudget(box, cats, spent, month, now, alerts, look) {
     el('p', { textContent: left < 0 ? 'Over budget by' : current ? 'Left over this month' : 'Left over' }),
     el('h2', { textContent: money(Math.abs(left)) }), bar(total, target), el('p', { className: 'num', textContent: money(total) + ' spent of ' + money(target) }));
 
-  const attention = [...subAlertRows(alerts, () => subscriptions()),
-    ...(look ? [row({ title: look + (look === 1 ? ' charge needs' : ' charges need') + ' a look', small: ['This month. Tap to check.'], icon: 'alert', tone: 'red', chev: true, go: () => { TX.filter = 'look'; TX.search = ''; transactions(); } })] : [])];
+  const attention = subAlertRows(alerts, () => subscriptions());
 
   const line = c => {
     const s = used(c.id), t = c.monthly_target === null ? null : Number(c.monthly_target);
@@ -370,7 +368,6 @@ const TX = { filter: 'main', search: '', cats: [], accounts: [], back: null, sho
 const TX_PAGE = 50;
 const TX_FILTERS = {
   main: ['Spending & income', 'is_transfer=is.false&is_venmo=is.false&flag=eq.Normal'],
-  look: ['Needs a look', 'alert=not.is.null'],
   none: ['No category', 'category_id=is.null&amount=gt.0&is_transfer=is.false&is_venmo=is.false&flag=eq.Normal'],
   venmo: ['Venmo', 'is_venmo=is.true'],
   marked: ['Reimbursed / not ours', 'flag=neq.Normal'],

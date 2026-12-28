@@ -355,11 +355,27 @@ function categories(back, notice) {
         b.addEventListener('click', () => moveGroup(groups, i, by));
         return b;
       }));
-      box.replaceChildren(el('p', { className: 'hint', textContent: 'These add up to ' + money(total) + ' in a usual month.' }), ...groups.map((g, i) => group(g.name, lines(g.cats), arrows(i))), ...(business.length ? [group('Business', lines(business), '', 'Kept out of household totals.')] : []));
+      box.replaceChildren(el('p', { className: 'hint', textContent: 'These add up to ' + money(total) + ' in a usual month.' }), ...groups.map((g, i) => group(g.name, lines(g.cats), el('span', { className: 'headbtns' }, ...(g.cats[0].section ? [linkBtn('Rename', () => renameGroup(g.name, groups, again))] : []), arrows(i)))), ...(business.length ? [group('Business', lines(business), '', 'Kept out of household totals.')] : []));
     };
     draw();
     return [button('', 'Add a category', () => categoryForm(null, cats, again)), box];
   });
+}
+
+function renameGroup(old, groups, back) {
+  budgetGo('Rename group', () => back());
+  const name = el('input', { value: old, maxLength: 40, required: true }), err = el('p', { className: 'err', role: 'alert' });
+  const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' }), form = el('form', { className: 'evform' }, field('Group name', name), err, save);
+  form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    err.textContent = '';
+    const text = name.value.trim();
+    if (!text) { err.textContent = 'Add a name.'; return; }
+    if (text !== old && groups.some(g => g.name === text)) { err.textContent = 'There is already a group with that name.'; return; }
+    const rows = await busy(save, 'Saving…', () => budgetApi('budget_categories?section=eq.' + encodeURIComponent(old), { method: 'PATCH', body: { section: text } }));
+    if (rows && form.isConnected) back('Saved.');
+  });
+  main.append(form);
 }
 
 function categoryForm(c, cats, back) {

@@ -77,6 +77,7 @@ const vehName = v => v.nickname || [v.year, v.make, v.model].filter(Boolean).joi
 function hubGo(title, back) {
   setView('hub', title);
   hubBack = back;
+  backBtn.textContent = back === showHome ? '‹ Home' : '‹ Back';
 }
 
 async function loadHub() {

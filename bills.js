@@ -79,7 +79,7 @@ function buildSchedule(data, today) {
     p.paycheck_splits.forEach(s => days.forEach(day => {
       const paidOn = ((seen[s.id] || []).find(d => Math.abs(daysBetween(d.date, day)) <= 5) || {}).date || '';
       if (day < today && paidOn) return;
-      events.push({ kind: 'pay', name: p.who + '\'s paycheck', day, cents: cents(s.amount), account: s.account_id, paidOn, missed: day < today });
+      events.push({ kind: 'pay', pay: p, name: p.who + '\'s paycheck', day, cents: cents(s.amount), account: s.account_id, paidOn, missed: day < today });
     }));
   });
 
@@ -94,7 +94,7 @@ async function loadBills() {
     budgetApi('subscriptions?select=*&order=name'),
     budgetApi('paychecks?select=*,paycheck_splits(*)'),
     budgetApi('schedule_payments?select=*'),
-    budgetApi('budget_categories?select=id,name&order=sort_order'),
+    budgetApi('budget_categories?select=*&order=sort_order,name'),
     budgetApi('members?select=name&order=name')
   ]);
   return { accounts, bills, subs, paychecks, payments, cats, members };
@@ -103,8 +103,8 @@ async function loadBills() {
 const acctText = a => a ? a.name + (a.last4 ? ' ••' + a.last4 : '') : '';
 
 async function billsCalendar(notice) {
-  hubGo('Bills & paydays', budgetHome);
-  const msg = el('p', { className: 'note', role: 'status', textContent: notice || '', hidden: !notice });
+  budgetGo('Bills & paydays', showHome, 'bills');
+  const msg = savedNote(notice);
   const err = el('p', { className: 'err', role: 'alert' });
   const box = el('div', {}, el('p', { className: 'note', textContent: 'Loading…' }));
   main.append(msg, err, box);
@@ -122,42 +122,38 @@ function renderBills(box, data) {
   const today = dayKey(new Date());
   const s = buildSchedule(data, today);
   const nodes = [];
-  const add = el('button', { className: 'btn soft', textContent: 'Add a bill' });
-  add.addEventListener('click', () => billForm(null, data));
-  nodes.push(add);
+  const soon = s.events.filter(e => !e.missed && !e.paidOn && e.day <= addDays(today, 14));
+  const sum = pay => dollars(soon.filter(e => (e.kind === 'pay') === pay).reduce((n, e) => n + e.cents, 0));
+  nodes.push(el('section', { className: 'hero' }, el('p', { textContent: 'Next 2 weeks', style: 'margin-bottom:6px' }), el('div', { className: 'two num' },
+    el('div', {}, el('b', { textContent: sum(false) }), el('p', { textContent: 'still to pay' })), el('div', {}, el('b', { textContent: sum(true) }), el('p', { textContent: 'coming in' })))));
+  nodes.push(el('div', { className: 'rowbtns' }, button('soft', 'Add a bill', () => billForm(null, data)), button('soft', 'Paychecks', () => paychecks(billsCalendar))));
 
   const late = s.events.filter(e => e.missed);
-  if (late.length) nodes.push(el('p', { className: 'day', textContent: 'Not seen yet' }), el('ul', {}, ...late.map(e => eventRow(e, data))));
-  let last = '', ul = null;
+  if (late.length) nodes.push(group('Not seen yet', late.map(e => eventRow(e, data)), '', 'The date has passed and the bank has not shown these.'));
+  let last = '', list = null;
   s.events.filter(e => !e.missed).forEach(e => {
-    if (e.day !== last) { last = e.day; ul = el('ul'); nodes.push(el('p', { className: 'day', textContent: fmtDay(e.day) }), ul); }
-    ul.append(eventRow(e, data));
+    if (e.day !== last) { last = e.day; list = listOf([]); nodes.push(el('p', { className: 'day', textContent: fmtDay(e.day) }), list); }
+    list.append(eventRow(e, data));
   });
   if (s.undated.length) nodes.push(el('p', { className: 'filenote', textContent: 'No due date yet: ' + s.undated.join(', ') + '.' }));
   box.replaceChildren(...nodes);
 }
 
-function eventRow(e, data) {
+// `brief` is the short form on the Budget screen, where the day is on the line itself.
+function eventRow(e, data, brief) {
   const a = byId(data.accounts, e.account);
   const pay = e.kind === 'pay';
   let state = '';
   if (e.paidOn) state = (pay ? 'Arrived ' : 'Paid ') + shortDay(e.paidOn);
   else if (e.missed) state = (pay ? 'Expected ' : 'Was due ') + shortDay(e.day);
   else if (!a) state = 'No paying account chosen';
-  const kids = [el('span', { className: 'txt' }, el('b', { textContent: e.name }),
-    el('small', { textContent: [a && (pay ? 'into ' : 'from ') + acctText(a), state].filter(Boolean).join(' · ') })),
-    el('b', { textContent: (pay ? '+' : '') + dollars(e.cents) })];
-  const li = el('li', { className: 'evrow' });
-  // Paychecks have nothing to edit here.
-  const row = el(pay ? 'div' : 'button', { className: 'ev money' + (pay ? ' payday' : '') + (e.paidOn ? ' settled' : '') }, ...kids);
-  if (e.bill) row.addEventListener('click', () => billForm(e.bill, data));
-  if (e.sub) row.addEventListener('click', () => subForm(e.sub, data, billsCalendar));
-  li.append(row);
-  return li;
+  const open = brief ? () => billsCalendar() : pay ? () => paycheckForm(e.pay, data, billsCalendar) : e.bill ? () => billForm(e.bill, data) : () => subForm(e.sub, data, billsCalendar);
+  return row({ title: e.name, icon: pay ? 'pay' : e.sub ? 'repeat' : catIcon(byId(data.cats, e.bill.category_id) || { name: e.name }), tone: pay ? 'green' : e.missed ? 'red' : '',
+    small: brief ? [fmtDay(e.day)] : [a && (pay ? 'into ' : 'from ') + acctText(a), state], right: (pay ? '+' : '') + dollars(e.cents), rightCls: pay ? 'in' : '', cls: e.paidOn ? 'done' : '', go: open });
 }
 
 function billForm(b, data) {
-  hubGo(b ? b.name : 'Add a bill', () => billsCalendar());
+  budgetGo(b ? b.name : 'Add a bill', () => billsCalendar());
   const v = b || { name: '', amount: '', frequency: 'monthly', due_day: '', anchor_date: '', account_id: '', type: 'bill', category_id: '', match_text: '' };
   const name = el('input', { value: v.name, maxLength: 80, required: true });
   const amount = el('input', { value: v.amount === null ? '' : v.amount, inputMode: 'decimal', maxLength: 12, required: true });
@@ -193,12 +189,8 @@ function billForm(b, data) {
   });
   main.append(form);
   if (!b) return;
-  const stop = el('button', { className: 'btn quiet', textContent: 'Remove this bill' });
-  let armed = false;
-  stop.addEventListener('click', async () => {
-    if (!armed) { armed = true; stop.textContent = 'Tap again to remove'; return; }
-    const rows = await busy(stop, 'Removing…', () => budgetApi('bills?id=eq.' + b.id, { method: 'PATCH', body: { active: false } }));
-    if (rows && stop.isConnected) billsCalendar('Removed.');
-  });
-  main.append(stop);
+  main.append(deleteButton('Remove this bill', async () => {
+    const rows = await budgetApi('bills?id=eq.' + b.id, { method: 'PATCH', body: { active: false } });
+    if (rows && form.isConnected) billsCalendar('Removed.');
+  }));
 }

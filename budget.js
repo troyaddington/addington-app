@@ -1,7 +1,7 @@
 // Budget section. Bank data lives in Supabase behind a personal login, separate from the family passcode.
 // The publishable key is meant to be public; the database only answers signed-in family members.
-const BUDGET_URL = '';
-const BUDGET_KEY = '';
+const BUDGET_URL = 'https://tplgfftlyhbnyebwznfp.supabase.co';
+const BUDGET_KEY = 'sb_publishable_dmRQjPcQn5zX27Ke_bibXA_9Lu0mzAv';
 
 const money = n => Number(n || 0).toLocaleString([], { style: 'currency', currency: 'USD' });
 let budgetSession = null;
@@ -51,11 +51,6 @@ function budgetFailed(e, err) {
 }
 
 function showBudget() {
-  if (!BUDGET_URL) {
-    hubGo('Budget', showHome);
-    main.append(el('p', { className: 'note', textContent: 'The budget is being set up.' }));
-    return;
-  }
   if (!budgetSession) budgetSignIn(); else budgetHome();
 }
 

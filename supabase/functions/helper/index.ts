@@ -197,7 +197,7 @@ Then suggest target changes that would make the budget realistic and balanced:
 - Prefer moving money between categories over raising the total. Keep total targets within the usual money in when that is possible, and say plainly when it is not.
 - Because targets carry over to later months, don't lower one just because this month is nearly finished.
 
-"headline" is one sentence on where the month stands. "details" is 2 to 5 short sentences on what is driving it. "tips" are up to 3 specific things the family could do before the month ends. Each "why" is one sentence with the numbers behind it.`, {
+"headline" is one sentence on where the month stands. "details" is 2 to 4 short sentences, under 70 words in all, on what is driving it. Call money coming in "paychecks", never "due". "tips" are up to 3 specific things the family could do before the month ends, one sentence each. A bill with no payment showing may have been paid another way or not be due yet, so suggest checking it, never paying it. Each "why" is one sentence with the numbers behind it.`, {
     type: 'object', additionalProperties: false, required: ['headline', 'details', 'changes', 'tips'],
     properties: {
       headline: str, details: str, tips: { type: 'array', items: str },

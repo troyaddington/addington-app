@@ -1,0 +1,2 @@
+[functions.bank]
+verify_jwt = false

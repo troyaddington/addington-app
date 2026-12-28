@@ -27,9 +27,18 @@
   .tile span { color:var(--muted); font-size:14px; }
   .tile[disabled] { opacity:.6; cursor:default; }
   .day { font:600 15px/1.2 Georgia, "Times New Roman", serif; color:var(--brand); margin:18px 2px 8px; }
-  .ev { display:block; width:100%; text-align:left; background:none; border:0; border-top:1px solid var(--line); padding:12px 14px; font:inherit; color:inherit; cursor:pointer; min-height:56px; }
+  .ev { display:block; width:100%; height:auto; text-align:left; background:none; border:0; border-top:1px solid var(--line); padding:12px 14px; font:inherit; color:inherit; cursor:pointer; min-height:56px; }
   li.evrow { padding:0; display:block; border-top:0; }
   .ev small { display:block; color:var(--muted); font-size:14px; overflow-wrap:anywhere; }
+  li .ev { width:100%; height:auto; font-size:17px; color:var(--ink); }
+  .ev.money { display:flex; align-items:center; gap:12px; }
+  .ev.money .txt { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .ev.money .txt b { display:block; }
+  .ev.money b { font-weight:600; }
+  div.ev { cursor:default; }
+  .payday > b { color:#3d6b2e; }
+  .settled { opacity:.6; }
+  li.evrow + li.evrow { border-top:0; }
   .ev .when { color:var(--accent); font-size:14px; font-weight:600; display:block; }
   .rowbtns { display:flex; gap:8px; margin-bottom:6px; }
   .rowbtns .btn { flex:1; }
@@ -73,6 +82,7 @@
 
 <script src="hub.js"></script>
 <script src="budget.js"></script>
+<script src="bills.js"></script>
 <script>
 // Paste the deployed Apps Script web app URL here.
 const API_URL = 'https://script.google.com/macros/s/AKfycbw5WMXFqKbHFmhxtV2MFHCqTr8zJO94zdutdqH5eBPlKNISalXWB3PEdq12bFh_5U5PXw/exec';

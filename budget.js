@@ -107,7 +107,9 @@ async function budgetHome() {
       banks.addEventListener('click', () => bankAccounts());
       const txs = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: 'Transactions' }), el('small', { textContent: 'Fix categories and mark reimbursed purchases' })));
       txs.addEventListener('click', () => { TX.filter = 'main'; TX.search = ''; transactions(); });
-      box.prepend(txs, banks);
+      const cal = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: 'Bills & paydays' }), el('small', { textContent: 'What is coming up and what has been paid' })));
+      cal.addEventListener('click', () => billsCalendar());
+      box.prepend(cal, txs, banks);
     }
   } catch (e) {
     if (!box.isConnected) return;

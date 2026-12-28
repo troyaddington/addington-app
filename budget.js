@@ -44,6 +44,19 @@ async function budgetApi(path, opts) {
   return res.json();
 }
 
+// Calls the server function that talks to the banks.
+async function bankApi(action, data) {
+  if (!budgetSession) { const e = new Error('auth'); e.status = 401; throw e; }
+  if (budgetSession.expires < Date.now() + 60000) await refreshBudget();
+  const res = await fetch(BUDGET_URL + '/functions/v1/bank', {
+    method: 'POST', headers: { apikey: BUDGET_KEY, Authorization: 'Bearer ' + budgetSession.access, 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({ action }, data || {}))
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok || !out.ok) { const e = new Error(out.error === 'auth' ? 'auth' : 'bank'); e.status = res.status; e.code = out.error; throw e; }
+  return out;
+}
+
 function budgetFailed(e, err) {
   // Only a rejected login signs you out. A lost signal or a server fault does not.
   if (e.message === 'auth' && e.status < 500 && e.status !== 429) { saveBudgetSession(null); budgetSignIn('Please sign in again.'); return; }
@@ -87,7 +100,12 @@ async function budgetHome() {
     const [members, cats] = await Promise.all([budgetApi('members?select=user_id'), budgetApi('budget_categories?select=*&order=sort_order')]);
     if (!box.isConnected) return;
     if (!members.length) box.replaceChildren(el('p', { className: 'note', textContent: 'This login has not been given access to the family budget yet.' }));
-    else renderTargets(box, cats);
+    else {
+      renderTargets(box, cats);
+      const banks = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: 'Bank accounts' }), el('small', { textContent: 'Balances and connections' })));
+      banks.addEventListener('click', () => bankAccounts());
+      box.prepend(banks);
+    }
   } catch (e) {
     if (!box.isConnected) return;
     box.replaceChildren();
@@ -132,6 +150,166 @@ function targetForm(c) {
       const rows = await budgetApi('budget_categories?id=eq.' + c.id, { method: 'PATCH', body: { monthly_target: text ? Number(text) : null } });
       if (!form.isConnected) return;
       if (rows.length) { budgetHome(); return; }
+      err.textContent = 'That did not save. Go back and open it again.';
+    } catch (e) {
+      if (!form.isConnected) return;
+      if (e.message === 'auth') { budgetFailed(e, err); return; }
+      err.textContent = 'That did not save. Check your signal and try again.';
+    }
+    save.disabled = false; save.textContent = 'Save';
+  });
+  main.append(form);
+}
+
+const BANK_ERR = {
+  not_set_up: 'The bank connection is not set up yet.',
+  ITEM_LOGIN_REQUIRED: 'Your bank wants you to sign in again. Tap Fix connection.',
+  wrong_data_key: 'The bank data key was changed, so saved connections cannot be read.',
+  INSTITUTION_DOWN: 'The bank is not responding right now. Try again later.',
+  INSTITUTION_NOT_RESPONDING: 'The bank is not responding right now. Try again later.'
+};
+const bankErrText = code => BANK_ERR[code] || 'Could not reach the bank (' + (code || 'no answer') + '). Try again later.';
+const agoText = s => {
+  if (!s) return 'never';
+  const mins = Math.round((Date.now() - new Date(s)) / 60000);
+  return mins < 1 ? 'just now' : mins < 60 ? mins + ' min ago' : mins < 1440 ? Math.round(mins / 60) + ' hr ago' : fmtDate(dayKey(new Date(s)));
+};
+
+async function bankAccounts(notice) {
+  hubGo('Bank accounts', budgetHome);
+  const msg = el('p', { className: 'note', role: 'status', textContent: notice || '', hidden: !notice });
+  const err = el('p', { className: 'err', role: 'alert' });
+  const box = el('div', {}, el('p', { className: 'note', textContent: 'Loading…' }));
+  main.append(msg, err, box);
+  const load = async () => {
+    const [accounts, members, status] = await Promise.all([budgetApi('accounts?select=*&order=created_at,name'), budgetApi('members?select=name&order=name'), bankApi('status')]);
+    if (box.isConnected) renderBanks(box, accounts, members, status);
+    return status;
+  };
+  try {
+    const status = await load();
+    if (!box.isConnected || !status.items.length) return;
+    // Balances are asked for only here, when someone is looking, to keep Plaid use low.
+    const out = await bankApi('balances');
+    if (out.results.length && box.isConnected) await load();
+  } catch (e) {
+    if (!box.isConnected) return;
+    if (e.message === 'bank') err.textContent = bankErrText(e.code); else { if (box.querySelector('.note')) box.replaceChildren(); budgetFailed(e, err); }
+  }
+}
+
+function renderBanks(box, accounts, members, status) {
+  const owners = [...members.map(m => m.name), 'joint', 'business'];
+  const nodes = [];
+  if (status.env !== 'production') nodes.push(el('p', { className: 'note', textContent: 'Test mode: only Plaid\'s fake bank can be connected.' }));
+  status.items.forEach(item => {
+    const cards = accounts.filter(a => a.plaid_item_id === item.id).map(a => {
+      const original = a.duplicate_of && byId(accounts, a.duplicate_of);
+      const sub = [a.last4 && '••' + a.last4, a.owner, a.duplicate_of && 'same as ' + (original ? original.name : 'another account') + ', counted once'].filter(Boolean).join(' · ');
+      const bal = a.balance_available === null ? a.balance_current : a.balance_available;
+      const b = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: a.name }), el('small', { textContent: sub })),
+        el('span', {}, el('b', { textContent: bal === null ? '' : money(bal) }), a.balance_at ? el('small', { textContent: agoText(a.balance_at) }) : ''));
+      b.addEventListener('click', () => accountForm(a, accounts, owners));
+      return b;
+    });
+    const sec = section((item.institution || 'New bank') + (item.owner ? ' · ' + item.owner : ''), button('soft small', 'Sync', ev => syncBank(item.id, ev.currentTarget)), cards, [], 'No accounts loaded yet. Tap Sync.');
+    sec.append(el('p', { className: 'filenote', textContent: 'Transactions updated ' + agoText(item.last_synced_at) }));
+    if (item.last_error) sec.append(el('p', { className: 'err', textContent: bankErrText(item.last_error) }), button('soft', 'Fix connection', ev => openPlaid(ev.currentTarget, { item: item.id })));
+    nodes.push(sec);
+  });
+  const who = el('select', {}, ...['', ...owners].map(v => el('option', { value: v, textContent: v || 'Choose' })));
+  const go = button('', 'Connect a bank', () => {
+    const bad = box.querySelector('.connecterr');
+    bad.textContent = who.value ? '' : 'Choose whose login it is first.';
+    if (who.value) openPlaid(go, { owner: who.value });
+  });
+  nodes.push(el('section', { className: 'hubsec evform' }, el('h2', { textContent: 'Connect a bank' }),
+    el('p', { className: 'filenote', textContent: 'Do this on a computer. The accounts then show on every phone. Plaid allows 10 connections in total, and removing one does not give it back, so use Fix connection for a bank that stops working.' }),
+    el('label', {}, 'Whose bank login is it?', who), el('p', { className: 'err connecterr', role: 'alert' }), go));
+  box.replaceChildren(...nodes);
+}
+
+async function busy(btn, text, work) {
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = text;
+  try { return await work(); }
+  catch (e) {
+    if (!btn.isConnected) return;
+    const err = main.querySelector('.err');
+    if (e.message === 'auth') budgetFailed(e, err); else { err.textContent = e.message === 'bank' ? bankErrText(e.code) : 'That did not work. Check your signal and try again.'; err.scrollIntoView({ block: 'center' }); }
+  } finally { btn.disabled = false; btn.textContent = old; }
+}
+
+function syncBank(id, btn) {
+  return busy(btn, 'Syncing…', async () => {
+    const [r] = (await bankApi('sync', { item: id })).results;
+    if (btn.isConnected) bankAccounts(r.ok ? (r.ready ? 'Up to date.' : 'The bank is still preparing your history. Tap Sync again in a few minutes.') : '');
+  });
+}
+
+function loadPlaid() {
+  if (window.Plaid) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = el('script', { src: 'https://cdn.plaid.com/link/v2/stable/link-initialize.js' });
+    s.onload = resolve;
+    s.onerror = () => { s.remove(); reject(new Error('script')); };
+    document.head.append(s);
+  });
+}
+
+function openPlaid(btn, o) {
+  return busy(btn, 'Opening…', async () => {
+    const [{ link_token }] = await Promise.all([bankApi('link_token', { item: o.item }), loadPlaid()]);
+    const handler = Plaid.create({
+      token: link_token,
+      onSuccess: async publicToken => {
+        handler.destroy();
+        hubGo('Bank accounts', budgetHome);
+        const note = el('p', { className: 'note', role: 'status', textContent: 'Saving the connection. Keep this page open…' });
+        main.append(note);
+        try {
+          // A repaired connection keeps its saved token, so there is nothing to exchange.
+          const item = o.item || (await bankApi('exchange', { public_token: publicToken, owner: o.owner })).item;
+          note.textContent = 'Connected. Loading accounts and transactions…';
+          let r = {};
+          for (let i = 0; i < 4 && !r.ready; i++) {
+            if (i) await new Promise(done => setTimeout(done, 5000));
+            [r] = (await bankApi('sync', { item })).results;
+            if (!r.ok) break;
+          }
+          if (note.isConnected) bankAccounts(!r.ok ? 'Connected, but the accounts did not load yet. Tap Sync.' : r.ready ? 'Connected and up to date.' : 'Connected. The bank is still preparing your history. Tap Sync in a few minutes.');
+        } catch (e) {
+          if (note.isConnected) bankAccounts('That did not finish. If the bank is listed below, tap Sync. If not, wait before connecting it again and ask for help, because each try can use up a connection.');
+        }
+      },
+      onExit: () => handler.destroy()
+    });
+    handler.open();
+  });
+}
+
+function accountForm(a, accounts, owners) {
+  hubGo(a.name, () => bankAccounts());
+  const owner = el('select', {}, ...['', ...owners].map(v => el('option', { value: v, textContent: v || 'Choose' })));
+  owner.value = a.owner || '';
+  const others = accounts.filter(o => o.id !== a.id && !o.duplicate_of && o.institution === a.institution);
+  const same = el('select', {}, el('option', { value: '', textContent: 'No, count it' }), ...others.map(o => el('option', { value: o.id, textContent: 'Same as ' + o.name + (o.last4 ? ' ••' + o.last4 : '') + (o.owner ? ' (' + o.owner + ')' : '') })));
+  same.value = a.duplicate_of || '';
+  const isOriginal = accounts.some(o => o.duplicate_of === a.id);
+  const err = el('p', { className: 'err', role: 'alert' });
+  const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
+  const form = el('form', { className: 'evform' }, el('label', {}, 'Whose account is it?', owner));
+  if (isOriginal) form.append(el('p', { className: 'filenote', textContent: 'This account also shows up under another login. This copy is the one that counts.' }));
+  else if (others.length) form.append(el('label', {}, 'Is it already listed under another login?', same));
+  form.append(err, save);
+  form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    err.textContent = '';
+    save.disabled = true; save.textContent = 'Saving…';
+    try {
+      const rows = await budgetApi('accounts?id=eq.' + a.id, { method: 'PATCH', body: { owner: owner.value || null, duplicate_of: isOriginal ? null : same.value || null } });
+      if (!form.isConnected) return;
+      if (rows.length) { bankAccounts(); return; }
       err.textContent = 'That did not save. Go back and open it again.';
     } catch (e) {
       if (!form.isConnected) return;

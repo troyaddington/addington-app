@@ -37,9 +37,9 @@ async function budgetScreen(title, back, notice, load, draw) {
 
 function subscriptions(notice) {
   return budgetScreen('Subscriptions', budgetHome, notice, async () => {
-    const [subs, accounts, members] = await Promise.all([budgetApi('subscriptions?select=*&order=name'),
-      budgetApi('accounts?select=id,name,last4,owner,type,duplicate_of&order=created_at,name'), budgetApi('members?select=name&order=name')]);
-    return { subs, accounts, members };
+    const [subs, accounts, members, alerts] = await Promise.all([budgetApi('subscriptions?select=*&order=name'),
+      budgetApi('accounts?select=id,name,last4,owner,type,duplicate_of&order=created_at,name'), budgetApi('members?select=name&order=name'), loadSubAlerts()]);
+    return { subs, accounts, members, alerts };
   }, data => {
     const today = dayKey(new Date());
     const open = s => () => subForm(s, data, subscriptions);
@@ -64,6 +64,7 @@ function subscriptions(notice) {
     const group = (title, list) => list.length ? [el('section', { className: 'hubsec' }, el('h2', { textContent: title }), ...list.map(card))] : [];
     return [el('section', { className: 'budgettop' }, el('p', { textContent: 'Household subscriptions' }), el('h2', { textContent: money(total(home)) }),
       el('p', { textContent: 'a month' + (business.length ? ', plus ' + money(total(business)) + ' for business' : '') })),
+    ...subAlertCards(data.alerts, () => { TX.filter = 'all'; TX.search = 'needs review'; transactions(); }),
     button('soft', 'Add a subscription', open(null)),
     ...group('Keeping', home.sort(byDate)), ...group('Business', business.sort(byDate)), ...group('Ending soon', ending),
     ...(gone.length ? [el('details', { className: 'hist' }, el('summary', { textContent: 'Cancelled (' + gone.length + ')' }), ...gone.map(card))] : [])];

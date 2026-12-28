@@ -106,12 +106,12 @@ async function budgetHome(notice) {
   const now = monthStart(dayKey(new Date()));
   const month = budgetMonth || now;
   try {
-    const [members, cats, spent, alerts] = await Promise.all([budgetApi('members?select=user_id'), budgetApi('budget_categories?select=*&order=sort_order,name'),
+    const [members, plan, spent, alerts] = await Promise.all([budgetApi('members?select=user_id'), loadPlan(month),
       budgetApi('rpc/month_spending', { method: 'POST', body: { p_month: month } }), loadSubAlerts()]);
     if (!box.isConnected) return;
     if (!members.length) { box.replaceChildren(el('p', { className: 'note', textContent: 'This login has not been given access to the family budget yet.' }), button('quiet', 'Sign out of Budget', budgetSignOut)); return; }
-    renderBudget(box, cats, spent, month, now, alerts);
-    if (month === now) comingUp(box.querySelector('.soon'));
+    renderBudget(box, plan, spent, now, alerts);
+    if (month === now) { comingUp(box.querySelector('.soon')); debtCard(box.querySelector('.debts')); }
   } catch (e) {
     if (!box.isConnected) return;
     box.replaceChildren();
@@ -137,41 +137,28 @@ async function comingUp(box) {
   } catch (e) { /* Shown in full on the Bills screen, with its own message. */ }
 }
 
-function renderBudget(box, cats, spent, month, now, alerts) {
+function renderBudget(box, plan, spent, now, alerts) {
+  const { month, cats } = plan;
   const used = id => Number((spent.find(s => s.category_id === id) || {}).spent || 0);
-  const home = cats.filter(c => !c.is_business);
-  const target = home.reduce((sum, c) => sum + Number(c.monthly_target || 0), 0);
-  const total = home.reduce((sum, c) => sum + used(c.id), used(null));
-  const left = target - total;
-  const current = month === now;
-
   const step = (label, text, n, off) => {
     const b = el('button', { textContent: text, ariaLabel: label, disabled: off });
     b.addEventListener('click', () => { budgetMonth = monthStart(month, n); budgetHome(); });
     return b;
   };
-  const top = el('section', { className: 'hero' + (left < 0 ? ' over' : '') },
-    el('div', { className: 'months' }, step('Previous month', '‹', -1, false), el('b', { textContent: monthName(month) }), step('Next month', '›', 1, current)),
-    el('p', { textContent: left < 0 ? 'Over budget by' : current ? 'Left over this month' : 'Left over' }),
-    el('h2', { textContent: money(Math.abs(left)) }), bar(total, target), el('p', { className: 'num', textContent: money(total) + ' spent of ' + money(target) }));
-
+  const months = el('div', { className: 'months' }, step('Previous month', '‹', -1, false), el('b', { textContent: monthName(month) }), step('Next month', '›', 1, month >= monthStart(now, 3)));
+  const past = month < now;
+  let top;
+  if (past) {
+    // The paychecks on file are today's, so an old month shows only how it ended.
+    const total = sumOf(plan.home, c => used(c.id)) + used(null), left = plan.total - total;
+    top = el('section', { className: 'hero' + (left < 0 ? ' over' : '') }, months, el('h2', { textContent: whole(Math.abs(left)) }), el('p', { textContent: left < 0 ? 'over the plan' : 'left over' }), bar(total, plan.total),
+      el('p', { className: 'num', textContent: whole(total) + ' spent of ' + whole(plan.total) + ' planned' }));
+  } else top = planHero(plan, months);
   const attention = subAlertRows(alerts, () => subscriptions());
-
-  const line = c => {
-    const s = used(c.id), t = c.monthly_target === null ? null : Number(c.monthly_target);
-    const over = t !== null && s > t;
-    const b = el('button', { className: 'row', type: 'button' }, badge(c.id ? catIcon(c) : 'help', over || !c.id ? 'red' : ''), el('span', { className: 'txt num' },
-      el('span', { className: 'catline' }, el('b', { textContent: c.name }), el('b', { className: over ? 'overtext' : '', textContent: t === null ? roughly(s) : over ? roughly(s - t) + ' over' : roughly(t - s) + ' left' })),
-      t === null ? '' : bar(s, t, over),
-      el('small', { textContent: !c.id ? 'Tap to sort these' : t === null ? 'Spent. No target yet.' : roughly(s) + ' of ' + roughly(t) })));
-    b.addEventListener('click', () => categoryMonth(c, month));
-    return b;
-  };
-  const none = used(null) ? [line({ id: null, name: 'No category', monthly_target: null })] : [];
   const business = cats.filter(c => c.is_business);
-  box.replaceChildren(top, ...(attention.length ? [listOf(attention)] : []), el('div', { className: 'soon' }),
-    group('Categories', [...none, ...home.map(line)], linkBtn('Edit', () => categories(budgetHome))),
-    ...(business.length ? [group('Business', business.map(line), '', 'Kept out of the totals above.')] : []));
+  box.replaceChildren(top, ...(attention.length ? [listOf(attention)] : []), ...(month > now ? [] : [monthSoFar(plan, used, !past)]), el('div', { className: 'debts' }),
+    ...planGroups(plan, used, c => categoryMonth(c, month)), ...(past ? [] : [incomeGroup(plan)]), el('div', { className: 'soon' }),
+    ...(business.length ? [planGroup('Business', '', business.map(c => row({ title: c.name, small: ['Kept out of the plan above'], right: whole(used(c.id)), rightSmall: 'spent', go: () => categoryMonth(c, month) })))] : []));
 }
 
 // One category in one month: its target and the charges behind the number.
@@ -182,9 +169,11 @@ async function categoryMonth(c, month, notice) {
   const box = el('div', {}, el('p', { className: 'note', textContent: 'Loading…' }));
   main.append(savedNote(notice), err, box);
   try {
-    const [shares, cats, accounts] = await Promise.all([
+    const [shares, plan, accounts] = await Promise.all([
       budgetApi('rpc/month_charges?category_id=' + (c.id ? 'eq.' + c.id : 'is.null'), { method: 'POST', body: { p_month: month } }),
-      budgetApi('budget_categories?select=*&order=sort_order'), budgetApi('accounts?select=id,name,last4')]);
+      loadPlan(month), budgetApi('accounts?select=id,name,last4')]);
+    const cats = plan.cats;
+    c = byId(cats, c.id) || c;
     // Long lists are asked for in parts, because a web address can only be so long.
     const parts = [];
     for (let i = 0; i < shares.length; i += 80) parts.push(shares.slice(i, i + 80).map(m => m.transaction_id));
@@ -192,11 +181,12 @@ async function categoryMonth(c, month, notice) {
     if (!box.isConnected) return;
     TX.cats = cats; TX.accounts = accounts;
     rows.sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : b.amount - a.amount);
-    const total = shares.reduce((sum, m) => sum + Number(m.share), 0), t = c.id && c.monthly_target !== null ? Number(c.monthly_target) : null;
-    const over = t !== null && total > t;
-    const nodes = [el('section', { className: 'hero' + (over ? ' over' : '') }, el('p', { textContent: monthName(month) }), el('h2', { textContent: money(total) }),
-      ...(t === null ? [] : [bar(total, t)]), el('p', { className: 'num', textContent: t === null ? 'spent' : 'spent of ' + money(t) + ' · ' + (over ? money(total - t) + ' over' : money(t - total) + ' left') }))];
-    if (c.id) nodes.push(button('soft', 'Edit target or name', () => categoryForm(c, cats, saved => categoryMonth(c, month, saved))));
+    const total = shares.reduce((sum, m) => sum + Number(m.share), 0), t = c.id ? plan.planned(c) : null;
+    const over = t !== null && total - t >= 1;
+    const nodes = [el('section', { className: 'hero' + (over ? ' over' : '') }, el('p', { textContent: monthName(month) }), el('h2', { textContent: whole(t === null ? total : Math.abs(t - total)) }),
+      el('p', { textContent: t === null ? 'spent' : over ? 'over the ' + whole(t) + ' planned' : 'left of ' + whole(t) }), ...(t === null ? [] : [bar(total, t), el('p', { className: 'num', textContent: money(total) + ' spent' })]))];
+    const again = saved => categoryMonth(c, month, saved);
+    if (c.id) nodes.push(el('div', { className: 'rowbtns' }, ...(c.is_business ? [] : [button('soft', 'Change plan', () => planMonth(month, c.id)), button('soft', 'Move money', () => moveMoney(c, month, again))]), button('soft', 'Edit', () => categoryForm(c, cats, again))));
     box.replaceChildren(...nodes, ...(rows.length ? txDays(rows) : [el('p', { className: 'note', textContent: 'Nothing this month.' })]));
   } catch (e) {
     if (!box.isConnected) return;

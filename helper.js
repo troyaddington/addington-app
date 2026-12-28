@@ -67,7 +67,7 @@ function claudeHelper() {
 
   const use = el('p', { className: 'filenote' });
   main.append(
-    el('section', { className: 'hubsec' }, el('h2', { textContent: 'Balance the budget' }), el('p', { className: 'filenote', textContent: 'Claude looks at this month and suggests changes to your targets. You choose which ones to use.' }), planErr, go, plan),
+    el('section', { className: 'hubsec' }, el('h2', { textContent: 'Balance the budget' }), el('p', { className: 'filenote', textContent: 'Claude looks at this month and suggests changes to your usual plan. You choose which ones to use.' }), planErr, go, plan),
     el('section', { className: 'hubsec' }, el('h2', { textContent: 'Ask a question' }), form, answer),
     el('p', { className: 'filenote', textContent: 'Claude can be wrong, so check anything important. When you tap a button, merchant names, dates, amounts, targets, bills and debts are sent to Anthropic. Account numbers, notes and payments between people are not.' }), use);
   showHelperUse(use);
@@ -106,7 +106,7 @@ function planCards(out) {
   return [
     el('div', { className: 'rec' }, el('b', { textContent: out.headline }), el('p', { textContent: out.details })),
     ...(cards.length ? [el('p', { className: 'day', textContent: 'Suggested targets' }), ...cards, el('p', { className: 'filenote', textContent: (Math.abs(change) < 0.005 ? 'Applying all of these keeps your total target the same.'
-      : 'Applying all of these ' + (change > 0 ? 'raises' : 'lowers') + ' your total target by ' + money(Math.abs(change)) + '.') + ' Targets apply to every month.' })]
+      : 'Applying all of these ' + (change > 0 ? 'raises' : 'lowers') + ' your total target by ' + money(Math.abs(change)) + '.') + ' These change your usual plan, not months you planned by hand.' })]
       : [el('p', { className: 'filenote', textContent: 'No target changes suggested.' })]),
     ...(out.tips.length ? [el('p', { className: 'day', textContent: 'Ideas for this month' }), ...out.tips.map(t => el('div', { className: 'rec' }, el('p', { textContent: t })))] : [])];
 }

@@ -77,9 +77,15 @@ function buildSchedule(data, today) {
   data.paychecks.forEach(p => {
     const days = dueDates({ frequency: 'every 2 weeks', anchor_date: p.anchor_date }, addDays(today, -4), to);
     p.paycheck_splits.forEach(s => days.forEach(day => {
-      const paidOn = ((seen[s.id] || []).find(d => Math.abs(daysBetween(d.date, day)) <= 5) || {}).date || '';
+      // The extra comes with the month's last paycheck, when the next one falls in another month.
+      if (s.month_end && addDays(day, 14).slice(0, 7) === day.slice(0, 7)) return;
+      const landed = (seen[s.id] || []).filter(d => Math.abs(daysBetween(d.date, day)) <= 5);
+      const usual = p.paycheck_splits.filter(x => !x.month_end && x.account_id === s.account_id).reduce((n, x) => n + cents(x.amount), 0);
+      // It has arrived only if the deposit was clearly bigger than usual.
+      const enough = !s.month_end || landed.reduce((n, d) => n + cents(d.amount), 0) >= usual + cents(s.amount) / 2;
+      const paidOn = landed.length && enough ? landed[0].date : '';
       if (day < today && paidOn) return;
-      events.push({ kind: 'pay', pay: p, name: p.who + '\'s paycheck', day, cents: cents(s.amount), account: s.account_id, paidOn, missed: day < today });
+      events.push({ kind: 'pay', pay: p, name: s.month_end ? 'Extra on ' + p.who + '\'s last check' : p.who + '\'s paycheck', day, cents: cents(s.amount), account: s.account_id, paidOn, missed: day < today });
     }));
   });
 

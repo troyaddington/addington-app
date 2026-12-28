@@ -3,8 +3,8 @@ function moreMenu() {
   budgetGo('More', showHome, 'more');
   const item = (title, text, ic, go) => row({ title, small: [text], icon: ic, chev: true, go });
   main.append(
-    group('Money', [item('Debts', 'What is still owed', 'card', () => debts()), item('Bank accounts', 'Balances and connections', 'bank', () => bankAccounts()), item('Ask Claude', 'Balance the month, ask questions', 'spark', () => claudeHelper())]),
-    group('Setup', [item('Rules', 'How charges are named and sorted', 'rules', () => rulesHome()), item('Categories & targets', 'Add, rename, reorder or remove', 'pie', () => categories(moreMenu)),
+    group('Money', [item('Debts', 'Payoff dates and what is owed', 'card', () => debts()), item('Bank accounts', 'Balances and connections', 'bank', () => bankAccounts()), item('Ask Claude', 'Balance the month, ask questions', 'spark', () => claudeHelper())]),
+    group('Setup', [item('Rules', 'How charges are named and sorted', 'rules', () => rulesHome()), item('Categories & groups', 'Add, rename, reorder or remove', 'pie', () => categories(moreMenu)),
       item('Paychecks', 'Who, how much and when', 'pay', () => paychecks(moreMenu)), item('Bills', 'Add or change what is due', 'calendar', () => billsCalendar()), item('Subscriptions', 'Prices, renewals and status', 'repeat', () => subscriptions())]),
     button('quiet', 'Sign out of Budget', budgetSignOut));
   main.lastChild.style.marginTop = '12px';
@@ -325,7 +325,9 @@ function categories(back, notice) {
     const move = (list, i, by) => {
       const a = cats.indexOf(list[i]), b = cats.indexOf(list[i + by]);
       [cats[a], cats[b]] = [cats[b], cats[a]];
-      draw();
+      draw(); keep();
+    };
+    const keep = () => {
       const ids = cats.map(c => c.id);
       // One at a time, so quick taps are saved in the order they were made.
       saving = saving.then(() => budgetApi('rpc/order_categories', { method: 'POST', body: { p_ids: ids } })).then(() => { err.textContent = ''; }, e => {
@@ -333,15 +335,27 @@ function categories(back, notice) {
         if (e.message === 'auth') budgetFailed(e, err); else err.textContent = 'The new order did not save. Check your signal and try again.';
       });
     };
+    // Moves a whole group past its neighbor. The order is kept one category at a time, so the list is laid out again.
+    const moveGroup = (groups, i, by) => {
+      [groups[i], groups[i + by]] = [groups[i + by], groups[i]];
+      cats.splice(0, cats.length, ...groups.flatMap(g => g.cats), ...cats.filter(c => c.is_business));
+      draw(); keep();
+    };
     const lines = list => list.map((c, i) => {
       const arrow = (text, by, label) => { const b = el('button', { type: 'button', textContent: text, ariaLabel: label + ' ' + c.name, disabled: !list[i + by] }); b.addEventListener('click', () => move(list, i, by)); return b; };
-      const open = row({ title: c.name, icon: catIcon(c), small: [c.monthly_target === null ? 'No target yet' : money(c.monthly_target) + ' a month'], go: () => categoryForm(c, cats, again) });
+      const open = row({ title: c.name, icon: catIcon(c), small: [c.monthly_target === null ? 'No plan yet' : money(c.monthly_target) + ' a month'], go: () => categoryForm(c, cats, again) });
       return el('div', { className: 'mrow' }, open, el('span', { className: 'mover' }, arrow('↑', -1, 'Move up'), arrow('↓', 1, 'Move down')));
     });
     const draw = () => {
       const home = cats.filter(c => !c.is_business), business = cats.filter(c => c.is_business);
       const total = home.reduce((sum, c) => sum + Number(c.monthly_target || 0), 0);
-      box.replaceChildren(group('Household', lines(home), '', 'Targets add up to ' + money(total) + ' a month.'), ...(business.length ? [group('Business', lines(business), '', 'Kept out of household totals.')] : []));
+      const groups = sections(home);
+      const arrows = i => el('span', { className: 'mover' }, ...[['↑', -1, 'Move up group '], ['↓', 1, 'Move down group ']].map(([text, by, label]) => {
+        const b = el('button', { type: 'button', textContent: text, ariaLabel: label + groups[i].name, disabled: !groups[i + by] });
+        b.addEventListener('click', () => moveGroup(groups, i, by));
+        return b;
+      }));
+      box.replaceChildren(el('p', { className: 'hint', textContent: 'These add up to ' + money(total) + ' in a usual month.' }), ...groups.map((g, i) => group(g.name, lines(g.cats), arrows(i))), ...(business.length ? [group('Business', lines(business), '', 'Kept out of household totals.')] : []));
     };
     draw();
     return [button('', 'Add a category', () => categoryForm(null, cats, again)), box];
@@ -351,11 +365,19 @@ function categories(back, notice) {
 function categoryForm(c, cats, back) {
   budgetGo(c ? c.name : 'New category', () => back());
   const name = el('input', { value: c ? c.name : '', maxLength: 40, required: true });
-  const target = el('input', { value: c && c.monthly_target !== null ? c.monthly_target : '', inputMode: 'decimal', maxLength: 12, placeholder: 'No target yet' });
+  const target = el('input', { value: c && c.monthly_target !== null ? c.monthly_target : '', inputMode: 'decimal', maxLength: 12, placeholder: 'No plan yet' });
   const business = el('input', { type: 'checkbox', checked: !!(c && c.is_business) });
+  const names = sections(cats.filter(x => !x.is_business && x.section)).map(s => s.name);
+  const section = pickList(c ? c.section : '', [['', 'Everything else'], ...names.map(n => [n, n]), ['+', 'New group…']]);
+  const fresh = el('input', { maxLength: 40, placeholder: 'Group name' });
+  const kind = pickList(c ? c.kind : 'need', KINDS.map(k => [k[0], k[2]]));
+  const sectionField = field('Group', section), freshField = field('New group', fresh), kindField = field('Counts as', kind);
+  const swap = () => { [sectionField, kindField].forEach(n => { n.hidden = business.checked; }); freshField.hidden = business.checked || section.value !== '+'; };
+  [business, section].forEach(n => n.addEventListener('change', swap));
+  swap();
   const err = el('p', { className: 'err', role: 'alert' });
   const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
-  const form = el('form', { className: 'evform' }, field('Monthly target', target), field('Name', name), el('label', { className: 'check' }, business, 'Business (keep out of household totals)'), err, save);
+  const form = el('form', { className: 'evform' }, field('Usual plan for a month', target), field('Name', name), sectionField, freshField, kindField, el('label', { className: 'check' }, business, 'Business (keep out of household totals)'), err, save);
   if (!c) form.prepend(form.children[1]);
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
@@ -363,7 +385,7 @@ function categoryForm(c, cats, back) {
     const text = dollarText(target);
     if (!name.value.trim()) { err.textContent = 'Add a name.'; return; }
     if (text && !isDollars(text)) { err.textContent = 'Enter an amount, like 250.'; return; }
-    const body = { name: name.value.trim(), monthly_target: text ? Number(text) : null, is_business: business.checked };
+    const body = { name: name.value.trim(), monthly_target: text ? Number(text) : null, is_business: business.checked, section: (section.value === '+' ? fresh.value.trim() : section.value) || null, kind: kind.value };
     if (!c) body.sort_order = Math.max(0, ...cats.map(x => x.sort_order)) + 10;
     const rows = await busy(save, 'Saving…', () => budgetApi(c ? 'budget_categories?id=eq.' + c.id : 'budget_categories', { method: c ? 'PATCH' : 'POST', body }));
     if (!rows || !form.isConnected) return;
@@ -393,8 +415,8 @@ function paychecks(back, notice) {
     const today = dayKey(new Date());
     const line = p => {
       const next = p.anchor_date && dueDates({ frequency: 'every 2 weeks', anchor_date: p.anchor_date }, today, addDays(today, 14))[0];
-      return row({ title: p.who, icon: 'pay', tone: 'green', right: money(p.paycheck_splits.reduce((sum, s) => sum + Number(s.amount), 0)), go: () => paycheckForm(p, data, again),
-        small: [next ? 'Next ' + shortDay(next) : 'No payday set', ...p.paycheck_splits.map(s => money(s.amount) + ' into ' + (acctText(byId(data.accounts, s.account_id)) || 'no account chosen'))] });
+      return row({ title: p.who, icon: 'pay', tone: 'green', right: money(sumOf(p.paycheck_splits.filter(s => !s.month_end), s => s.amount)), go: () => paycheckForm(p, data, again),
+        small: [next ? 'Next ' + shortDay(next) : 'No payday set', ...p.paycheck_splits.slice().sort((a, b) => a.month_end - b.month_end).map(s => money(s.amount) + (s.month_end ? ' extra on the last check of the month, into ' : ' into ') + (acctText(byId(data.accounts, s.account_id)) || 'no account chosen'))] });
     };
     return [button('', 'Add a paycheck', () => paycheckForm(null, data, again)), data.paychecks.length ? group('Every 2 weeks', data.paychecks.map(line)) : el('p', { className: 'note', textContent: 'No paychecks yet.' })];
   });
@@ -417,13 +439,19 @@ function paycheckForm(p, data, back) {
     line.read = () => ({ account_id: account.value, text: dollarText(amount) });
     box.append(line);
   };
-  (p && p.paycheck_splits.length ? p.paycheck_splits : [{}]).forEach(add);
+  const usual = p ? p.paycheck_splits.filter(s => !s.month_end) : [];
+  (usual.length ? usual : [{}]).forEach(add);
+  const extra = (p && p.paycheck_splits.find(s => s.month_end)) || {};
+  const extraAmount = el('input', { value: extra.amount || '', inputMode: 'decimal', maxLength: 12, placeholder: 'None' });
+  const extraAccount = pickList(extra.account_id, [['', 'Choose account'], ...accounts.map(a => [a.id, acctText(a)])]);
+  const extraFor = pickList(extra.category_id, [['', 'Anything'], ...data.cats.filter(c => !c.is_business).map(c => [c.id, c.name])]);
   const more = button('soft small', 'Add another account', () => add({}));
   more.type = 'button';
   const err = el('p', { className: 'err', role: 'alert' });
   const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
   const form = el('form', { className: 'evform' }, field('Whose paycheck', who), field('Any payday', date, 'The rest follow every 2 weeks.'), el('div', { className: 'filenote', textContent: 'Where it lands, and how much goes to each' }), box, more,
-    field('Name in Transactions', match, 'The app uses words from it to see when the money has arrived.'), err, save);
+    field('Name in Transactions', match, 'The app uses words from it to see when the money has arrived.'),
+    moreOptions(extra.amount, field('Extra on the last check of each month', extraAmount), field('The extra lands in', extraAccount), field('Set aside for', extraFor)), err, save);
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
     err.textContent = '';
@@ -431,7 +459,10 @@ function paycheckForm(p, data, back) {
     if (!who.value.trim()) { err.textContent = 'Add whose paycheck it is.'; return; }
     if (!date.value) { err.textContent = 'Choose a payday.'; return; }
     if (!splits.length || splits.some(s => !s.account_id || !isDollars(s.text))) { err.textContent = 'Each line needs an account and an amount.'; return; }
-    const id = await busy(save, 'Saving…', () => budgetApi('rpc/save_paycheck', { method: 'POST', body: { p_id: p ? p.id : null, p_who: who.value, p_anchor: date.value, p_match: match.value, p_splits: splits.map(s => ({ account_id: s.account_id, amount: Number(s.text) })) } }));
+    const more = dollarText(extraAmount), list = splits.map(s => ({ account_id: s.account_id, amount: Number(s.text) }));
+    if (more && !(isDollars(more) && extraAccount.value)) { err.textContent = 'The extra needs an amount and an account.'; return; }
+    if (Number(more)) list.push({ account_id: extraAccount.value, amount: Number(more), month_end: true, category_id: extraFor.value || null });
+    const id = await busy(save, 'Saving…', () => budgetApi('rpc/save_paycheck', { method: 'POST', body: { p_id: p ? p.id : null, p_who: who.value, p_anchor: date.value, p_match: match.value, p_splits: list } }));
     if (id && form.isConnected) back('Saved.');
   });
   main.append(form);

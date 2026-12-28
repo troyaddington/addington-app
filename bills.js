@@ -76,16 +76,18 @@ function buildSchedule(data, today) {
 
   data.paychecks.forEach(p => {
     const days = dueDates({ frequency: 'every 2 weeks', anchor_date: p.anchor_date }, addDays(today, -4), to);
-    p.paycheck_splits.forEach(s => days.forEach(day => {
-      // The extra comes with the month's last paycheck, when the next one falls in another month.
-      if (s.month_end && addDays(day, 14).slice(0, 7) === day.slice(0, 7)) return;
-      const landed = (seen[s.id] || []).filter(d => Math.abs(daysBetween(d.date, day)) <= 5);
-      const usual = p.paycheck_splits.filter(x => !x.month_end && x.account_id === s.account_id).reduce((n, x) => n + cents(x.amount), 0);
-      // It has arrived only if the deposit was clearly bigger than usual.
-      const enough = !s.month_end || landed.reduce((n, d) => n + cents(d.amount), 0) >= usual + cents(s.amount) / 2;
-      const paidOn = landed.length && enough ? landed[0].date : '';
+    const usual = p.paycheck_splits.filter(s => !s.month_end), extras = p.paycheck_splits.filter(s => s.month_end);
+    // The extra is part of the same deposit, so it is added to that account's line. The check's size varies, so any deposit counts as arrived.
+    const joins = x => usual.find(s => s.account_id === x.account_id);
+    [...usual, ...extras.filter(x => !joins(x))].forEach(s => days.forEach(day => {
+      // The month's last paycheck is the one whose next falls in another month.
+      const last = addDays(day, 14).slice(0, 7) !== day.slice(0, 7);
+      if (s.month_end && !last) return;
+      const extra = last && !s.month_end ? extras.filter(x => joins(x) === s) : [];
+      const paidOn = ((seen[s.id] || []).find(d => Math.abs(daysBetween(d.date, day)) <= 5) || {}).date || '';
       if (day < today && paidOn) return;
-      events.push({ kind: 'pay', pay: p, name: s.month_end ? 'Extra on ' + p.who + '\'s last check' : p.who + '\'s paycheck', day, cents: cents(s.amount), account: s.account_id, paidOn, missed: day < today });
+      const added = extra.map(x => 'includes ' + money(x.amount) + ' for ' + ((byId(data.cats || [], x.category_id) || {}).name || 'the month\'s last check')).join(', ');
+      events.push({ kind: 'pay', pay: p, name: p.who + '\'s paycheck', day, cents: cents(s.amount) + extra.reduce((n, x) => n + cents(x.amount), 0), account: s.account_id, paidOn, missed: day < today, added });
     }));
   });
 
@@ -155,7 +157,7 @@ function eventRow(e, data, brief) {
   else if (!a) state = 'No paying account chosen';
   const open = brief ? () => billsCalendar() : pay ? () => paycheckForm(e.pay, data, billsCalendar) : e.bill ? () => billForm(e.bill, data) : () => subForm(e.sub, data, billsCalendar);
   return row({ title: e.name, icon: pay ? 'pay' : e.sub ? 'repeat' : catIcon(byId(data.cats, e.bill.category_id) || { name: e.name }), tone: pay ? 'green' : e.missed ? 'red' : '',
-    small: brief ? [fmtDay(e.day)] : [a && (pay ? 'into ' : 'from ') + acctText(a), state], right: (pay ? '+' : '') + dollars(e.cents), rightCls: pay ? 'in' : '', cls: e.paidOn ? 'done' : '', go: open });
+    small: brief ? [fmtDay(e.day), e.added] : [a && (pay ? 'into ' : 'from ') + acctText(a), e.added, state], right: (pay ? '+' : '') + dollars(e.cents), rightCls: pay ? 'in' : '', cls: e.paidOn ? 'done' : '', go: open });
 }
 
 function billForm(b, data) {

@@ -41,7 +41,8 @@ async function budgetApi(path, opts) {
     body: o.body ? JSON.stringify(o.body) : undefined
   });
   if (!res.ok) { const e = new Error(res.status === 401 ? 'auth' : 'request'); e.status = res.status; throw e; }
-  return res.json();
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
 }
 
 // Calls the server function that talks to the banks.
@@ -104,7 +105,9 @@ async function budgetHome() {
       renderTargets(box, cats);
       const banks = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: 'Bank accounts' }), el('small', { textContent: 'Balances and connections' })));
       banks.addEventListener('click', () => bankAccounts());
-      box.prepend(banks);
+      const txs = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: 'Transactions' }), el('small', { textContent: 'Fix categories and mark reimbursed purchases' })));
+      txs.addEventListener('click', () => { TX.filter = 'main'; TX.search = ''; transactions(); });
+      box.prepend(txs, banks);
     }
   } catch (e) {
     if (!box.isConnected) return;
@@ -319,4 +322,173 @@ function accountForm(a, accounts, owners) {
     save.disabled = false; save.textContent = 'Save';
   });
   main.append(form);
+}
+
+// The list keeps its filter and search while you open a transaction and come back.
+const TX = { filter: 'main', search: '', cats: [], accounts: [] };
+const TX_PAGE = 50;
+const TX_FILTERS = {
+  main: ['Spending and income', 'is_transfer=is.false&is_venmo=is.false&flag=eq.Normal'],
+  look: ['Needs a look', 'alert=not.is.null'],
+  none: ['No category', 'category_id=is.null&amount=gt.0&is_transfer=is.false&is_venmo=is.false&flag=eq.Normal'],
+  venmo: ['Venmo', 'is_venmo=is.true'],
+  marked: ['Reimbursed or not my money', 'flag=neq.Normal'],
+  transfers: ['Transfers between our accounts', 'is_transfer=is.true'],
+  all: ['Everything', '']
+};
+const TX_FIELDS = 'id,date,amount,merchant,bank_merchant,raw_merchant,category_id,flag,is_transfer,is_venmo,is_fee,alert,note,pending,periods_covered,account_id,accounts!inner(duplicate_of)';
+const txAmount = t => (t.amount < 0 ? '+' : '') + money(Math.abs(t.amount));
+const txName = t => t.merchant || t.raw_merchant || 'Unknown';
+const accountName = id => { const a = byId(TX.accounts, id); return a ? a.name + (a.last4 ? ' ••' + a.last4 : '') : ''; };
+
+function txStatus(t) {
+  const c = byId(TX.cats, t.category_id);
+  if (t.flag !== 'Normal') return t.flag;
+  if (t.is_transfer) return 'Transfer';
+  if (t.is_venmo) return 'Venmo' + (c ? ' · ' + c.name : '');
+  return c ? c.name : t.amount < 0 ? 'Money in' : 'No category';
+}
+
+function txCard(t, onOpen) {
+  const small = [fmtDate(t.date), txStatus(t), t.pending && 'pending', t.periods_covered > 1 && 'covers ' + t.periods_covered + ' months'].filter(Boolean).join(' · ');
+  const b = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: txName(t) }), el('small', { textContent: small }),
+    t.alert ? el('span', { className: 'pill pill-soon', textContent: t.alert }) : ''), el('b', { textContent: txAmount(t) }));
+  b.addEventListener('click', onOpen);
+  return b;
+}
+
+function txQuery(offset) {
+  const parts = ['select=' + TX_FIELDS, 'accounts.duplicate_of=is.null', 'order=date.desc,id', 'limit=' + TX_PAGE, 'offset=' + offset];
+  if (TX_FILTERS[TX.filter][1]) parts.push(TX_FILTERS[TX.filter][1]);
+  const words = TX.search.replace(/["\\*%(),]/g, ' ').trim();
+  if (words) parts.push('or=' + encodeURIComponent('(merchant.ilike."*' + words + '*",raw_merchant.ilike."*' + words + '*",note.ilike."*' + words + '*")'));
+  return 'transactions?' + parts.join('&');
+}
+
+async function transactions(notice) {
+  hubGo('Transactions', budgetHome);
+  const msg = el('p', { className: 'note', role: 'status', textContent: notice || '', hidden: !notice });
+  const err = el('p', { className: 'err', role: 'alert' });
+  const filter = el('select', {}, ...Object.entries(TX_FILTERS).map(([k, f]) => el('option', { value: k, textContent: f[0] })));
+  filter.value = TX.filter;
+  const search = el('input', { type: 'search', value: TX.search, placeholder: 'Store, bank wording or note', maxLength: 60 });
+  const form = el('form', { className: 'evform' }, el('label', {}, 'Show', filter), el('label', {}, 'Search', search));
+  const list = el('div', { style: 'margin-top:14px' });
+  main.append(msg, form, err, list);
+  let turn = 0;
+  const load = async offset => {
+    const mine = ++turn;
+    err.textContent = '';
+    if (!offset) list.replaceChildren(el('p', { className: 'note', textContent: 'Loading…' }));
+    const more = list.querySelector('.more');
+    if (more) { more.disabled = true; more.textContent = 'Loading…'; }
+    try {
+      if (!offset) [TX.cats, TX.accounts] = await Promise.all([budgetApi('budget_categories?select=*&order=sort_order'), budgetApi('accounts?select=id,name,last4')]);
+      const rows = await budgetApi(txQuery(offset));
+      // A newer search or filter has replaced this one.
+      if (mine !== turn || !list.isConnected) return;
+      if (!offset) list.replaceChildren(...(rows.length ? [] : [el('p', { className: 'note', textContent: 'Nothing here.' })]));
+      if (more) more.remove();
+      list.append(...rows.map(t => txCard(t, () => txForm(t))));
+      if (rows.length === TX_PAGE) {
+        const b = el('button', { className: 'btn soft more', textContent: 'Show more' });
+        b.addEventListener('click', () => load(offset + TX_PAGE));
+        list.append(b);
+      }
+    } catch (e) {
+      if (mine !== turn || !list.isConnected) return;
+      if (more) { more.disabled = false; more.textContent = 'Show more'; } else list.replaceChildren();
+      budgetFailed(e, err);
+    }
+  };
+  filter.addEventListener('change', () => { TX.filter = filter.value; load(0); });
+  let wait;
+  search.addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(() => { TX.search = search.value; load(0); }, 400); });
+  form.addEventListener('submit', ev => { ev.preventDefault(); clearTimeout(wait); TX.search = search.value; search.blur(); load(0); });
+  load(0);
+}
+
+function txForm(t) {
+  hubGo(txName(t), () => transactions());
+  const err = el('p', { className: 'err', role: 'alert' });
+  const facts = [['Amount', txAmount(t) + (t.amount < 0 ? ' in' : '')], ['Date', fmtDate(t.date)], ['Account', accountName(t.account_id)], ['Bank wording', t.raw_merchant]];
+  main.append(el('dl', { className: 'facts' }, ...facts.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v })))));
+  if (t.alert) main.append(el('p', {}, el('span', { className: 'pill pill-soon', textContent: t.alert })));
+
+  // One tap marks it, and a second tap undoes it.
+  const marks = el('div', { className: 'rowbtns' }, ...['Reimbursed', 'Not my money'].map(flag => {
+    const on = t.flag === flag;
+    const b = el('button', { className: 'btn' + (on ? '' : ' soft'), textContent: (on ? '✓ ' : '') + flag });
+    b.setAttribute('aria-pressed', on);
+    b.addEventListener('click', () => busy(b, 'Saving…', async () => {
+      const [row] = await budgetApi('transactions?id=eq.' + t.id, { method: 'PATCH', body: { flag: on ? 'Normal' : flag, edited: true } });
+      if (b.isConnected && row) txForm(Object.assign(t, { flag: row.flag }));
+    }));
+    return b;
+  }));
+  main.append(marks, err);
+  if (t.flag !== 'Normal') main.append(el('p', { className: 'filenote', textContent: 'Left out of your spending and income.' }));
+  if (t.amount > 0 && t.flag !== 'Normal') paidBy(t);
+
+  const name = el('input', { value: txName(t), maxLength: 80 });
+  const cat = el('select', {}, el('option', { value: '', textContent: t.amount < 0 ? 'None (money in)' : 'No category' }), ...TX.cats.map(c => el('option', { value: c.id, textContent: c.name })));
+  cat.value = t.category_id || '';
+  const transfer = el('input', { type: 'checkbox', checked: t.is_transfer });
+  const months = el('input', { type: 'number', inputMode: 'numeric', min: 1, max: 24, value: t.periods_covered });
+  const note = el('textarea', { value: t.note || '', maxLength: 500 });
+  const exact = txAmount(t).replace('+', '');
+  const remember = el('select', {}, el('option', { value: 'no', textContent: 'Only this one' }), el('option', { value: 'merchant', textContent: 'Every one like this' }), el('option', { value: 'amount', textContent: 'Only ones for exactly ' + exact }));
+  // A new name or category is usually meant for the merchant. Your own choice here is left alone.
+  let chosen = false;
+  remember.addEventListener('change', () => { chosen = true; });
+  const suggest = () => { if (!chosen) remember.value = name.value !== txName(t) || cat.value !== (t.category_id || '') || transfer.checked !== t.is_transfer ? (/^apple/i.test(t.bank_merchant || '') ? 'amount' : 'merchant') : 'no'; };
+  [name, cat, transfer].forEach(i => i.addEventListener('input', suggest));
+  const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
+  const form = el('form', { className: 'evform hubsec' }, el('label', {}, 'Name', name), el('label', {}, 'Category', cat),
+    el('label', { className: 'check' }, transfer, 'Moved between our own accounts'),
+    el('label', {}, 'Months this covers', months), el('label', {}, 'Note', note),
+    el('label', {}, 'Use the name and category for', remember), save);
+  form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    err.textContent = '';
+    const n = Number(months.value);
+    if (!Number.isInteger(n) || n < 1 || n > 24) { err.textContent = 'Months has to be a whole number from 1 to 24.'; err.scrollIntoView({ block: 'center' }); return; }
+    const others = await busy(save, 'Saving…', () => budgetApi('rpc/save_fix', { method: 'POST', body: {
+      p_id: t.id, p_merchant: name.value, p_category: cat.value || null, p_transfer: transfer.checked, p_periods: n, p_note: note.value, p_remember: remember.value } }));
+    if (typeof others === 'number' && form.isConnected) transactions('Saved.' + (others ? ' Also updated ' + others + (others === 1 ? ' other.' : ' others.') : ''));
+  });
+  main.append(form);
+}
+
+// Links a purchase to the money someone sent for it.
+async function paidBy(t) {
+  const box = el('section', { className: 'hubsec' }, el('h2', { textContent: 'Money that paid for it' }), el('p', { className: 'filenote', textContent: 'Loading…' }));
+  main.append(box);
+  const near = days => dayKey(new Date(new Date(t.date + 'T12:00:00').getTime() + days * 86400000));
+  try {
+    const links = await budgetApi('reimbursement_links?select=deposit_id&purchase_id=eq.' + t.id);
+    const ids = links.map(l => l.deposit_id);
+    const [linked, choices] = await Promise.all([
+      ids.length ? budgetApi('transactions?select=' + TX_FIELDS + '&order=date.desc&id=in.(' + ids.join(',') + ')') : [],
+      budgetApi('transactions?select=' + TX_FIELDS + '&accounts.duplicate_of=is.null&amount=lt.0&is_transfer=is.false&date=gte.' + near(-60) + '&date=lte.' + near(60) + '&order=date.desc&limit=200')
+    ]);
+    if (!box.isConnected) return;
+    const change = (fn, deposit, btn) => busy(btn, 'Saving…', async () => {
+      await budgetApi('rpc/' + fn, { method: 'POST', body: { p_purchase: t.id, p_deposit: deposit } });
+      if (box.isConnected) txForm(t);
+    });
+    const cards = linked.map(d => {
+      const undo = el('button', { className: 'btn soft small', textContent: 'Unlink' });
+      undo.addEventListener('click', () => change('unlink_reimbursement', d.id, undo));
+      return el('div', { className: 'rec' }, el('div', { className: 'top' }, el('b', { textContent: txName(d) + ' · ' + txAmount(d) }), undo), el('p', { textContent: fmtDate(d.date) + ' · ' + accountName(d.account_id) }));
+    });
+    const open = choices.filter(d => !ids.includes(d.id));
+    const pick = el('select', { ariaLabel: 'Money that came in' }, el('option', { value: '', textContent: open.length ? 'Choose the money that came in' : 'No money in within 60 days' }),
+      ...open.map(d => el('option', { value: d.id, textContent: fmtDate(d.date) + ' · ' + txAmount(d) + ' · ' + txName(d) })));
+    const link = el('button', { className: 'btn soft', textContent: 'Link it' });
+    link.addEventListener('click', () => { if (pick.value) change('link_reimbursement', pick.value, link); });
+    box.replaceChildren(box.firstChild, ...cards, el('div', { className: 'evform' }, pick, link));
+  } catch (e) {
+    if (box.isConnected) { box.remove(); budgetFailed(e, main.querySelector('.err')); }
+  }
 }

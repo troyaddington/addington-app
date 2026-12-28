@@ -149,6 +149,8 @@ function renderBudget(box, cats, spent, month, now) {
   const links = el('div', { className: 'tiles' },
     tile('Bills & paydays', 'What is coming up', () => billsCalendar()),
     tile('Transactions', 'Fix and mark purchases', () => { TX.filter = 'main'; TX.search = ''; transactions(); }),
+    tile('Subscriptions', 'Prices and renewals', () => subscriptions()),
+    tile('Debts', 'What is still owed', () => debts()),
     tile('Bank accounts', 'Balances and connections', () => bankAccounts()));
 
   const row = c => {

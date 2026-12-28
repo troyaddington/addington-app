@@ -1,0 +1,152 @@
+// Subscriptions and debts.
+const SUB_STATUS = { keep: 'Keeping', 'ends on date': 'Ending', cancelled: 'Cancelled' };
+const BILLED_BY = { direct: 'Billed direct', Apple: 'Through Apple', Amazon: 'Through Amazon', other: 'Through another service' };
+const perMonth = s => Number(s.price || 0) / (s.frequency === 'yearly' ? 12 : 1);
+
+// The saved date is one known renewal; later ones follow from it.
+function nextRenewal(s, today) {
+  if (!s.renewal_date || s.renewal_date >= today) return s.renewal_date || '';
+  return dueDates({ frequency: s.frequency, anchor_date: s.renewal_date }, today, addDays(today, 366))[0] || '';
+}
+
+function pickList(value, options) {
+  const s = el('select', {}, ...options.map(([k, t]) => el('option', { value: k, textContent: t })));
+  s.value = value || '';
+  return s;
+}
+
+const dollarText = input => input.value.replace(/[$,\s]/g, '');
+const isDollars = text => /^\d{1,8}(\.\d{1,2})?$/.test(text);
+
+// A screen that loads its data, then draws it, with the usual messages.
+async function budgetScreen(title, back, notice, load, draw) {
+  hubGo(title, back);
+  const msg = el('p', { className: 'note', role: 'status', textContent: notice || '', hidden: !notice });
+  const err = el('p', { className: 'err', role: 'alert' });
+  const box = el('div', {}, el('p', { className: 'note', textContent: 'Loading…' }));
+  main.append(msg, err, box);
+  try {
+    const data = await load();
+    if (box.isConnected) box.replaceChildren(...draw(data));
+  } catch (e) {
+    if (!box.isConnected) return;
+    box.replaceChildren();
+    budgetFailed(e, err);
+  }
+}
+
+function subscriptions(notice) {
+  return budgetScreen('Subscriptions', budgetHome, notice, async () => {
+    const [subs, accounts, members] = await Promise.all([budgetApi('subscriptions?select=*&order=name'),
+      budgetApi('accounts?select=id,name,last4,owner,type,duplicate_of&order=created_at,name'), budgetApi('members?select=name&order=name')]);
+    return { subs, accounts, members };
+  }, data => {
+    const today = dayKey(new Date());
+    const open = s => () => subForm(s, data, subscriptions);
+    // A subscription whose end date has passed is over, even if nobody changed its status.
+    const ended = s => s.status === 'cancelled' || (s.status === 'ends on date' && s.ends_on && s.ends_on < today);
+    const card = s => {
+      const next = nextRenewal(s, today);
+      const when = s.status === 'keep' ? (next ? 'renews ' + fmtDate(next) : 'no renewal date') : s.status === 'ends on date' && s.ends_on ? (s.ends_on < today ? 'ended ' : 'ends ') + fmtDate(s.ends_on) : '';
+      const b = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: s.name }),
+        el('small', { textContent: [BILLED_BY[s.billing_service], when, s.whose].filter(Boolean).join(' · ') }),
+        s.note ? el('small', { textContent: s.note }) : '', s.is_business ? el('span', { className: 'pill pill-upcoming', textContent: 'Business' }) : ''),
+      el('span', { style: 'text-align:right' }, el('b', { textContent: s.price === null ? '' : money(s.price) }), s.price === null ? '' : el('small', { textContent: s.frequency === 'yearly' ? 'a year' : 'a month' })));
+      b.addEventListener('click', open(s));
+      return b;
+    };
+    const keep = data.subs.filter(s => s.status === 'keep');
+    const total = list => list.reduce((sum, s) => sum + perMonth(s), 0);
+    const home = keep.filter(s => !s.is_business), business = keep.filter(s => s.is_business);
+    const byDate = (a, b) => (nextRenewal(a, today) || '9') < (nextRenewal(b, today) || '9') ? -1 : 1;
+    const ending = data.subs.filter(s => s.status === 'ends on date' && !ended(s)).sort((a, b) => (a.ends_on || '9') < (b.ends_on || '9') ? -1 : 1);
+    const gone = data.subs.filter(ended);
+    const group = (title, list) => list.length ? [el('section', { className: 'hubsec' }, el('h2', { textContent: title }), ...list.map(card))] : [];
+    return [el('section', { className: 'budgettop' }, el('p', { textContent: 'Household subscriptions' }), el('h2', { textContent: money(total(home)) }),
+      el('p', { textContent: 'a month' + (business.length ? ', plus ' + money(total(business)) + ' for business' : '') })),
+    button('soft', 'Add a subscription', open(null)),
+    ...group('Keeping', home.sort(byDate)), ...group('Business', business.sort(byDate)), ...group('Ending soon', ending),
+    ...(gone.length ? [el('details', { className: 'hist' }, el('summary', { textContent: 'Cancelled (' + gone.length + ')' }), ...gone.map(card))] : [])];
+  });
+}
+
+function subForm(s, data, back) {
+  hubGo(s ? s.name : 'Add a subscription', () => back());
+  const v = s || { name: '', price: '', frequency: 'monthly', billing_service: 'direct', status: 'keep' };
+  const name = el('input', { value: v.name, maxLength: 80, required: true });
+  const price = el('input', { value: v.price === null ? '' : v.price, inputMode: 'decimal', maxLength: 12 });
+  const often = pickList(v.frequency, [['monthly', 'Every month'], ['yearly', 'Every year']]);
+  const service = pickList(v.billing_service, Object.entries(BILLED_BY));
+  const names = [...new Set([...data.members.map(m => m.name), v.whose].filter(Boolean))];
+  const whose = pickList(v.whose, [['', 'Not set'], ...names.map(n => [n, n])]);
+  const account = pickList(v.account_id, [['', 'Not set'], ...data.accounts.filter(a => !a.duplicate_of && !['brokerage', 'roth'].includes(a.type)).map(a => [a.id, acctText(a)])]);
+  const status = pickList(v.status, [['keep', 'Keep'], ['ends on date', 'Ends on a date'], ['cancelled', 'Cancelled']]);
+  const renews = el('input', { type: 'date', value: v.renewal_date || '' });
+  const ends = el('input', { type: 'date', value: v.ends_on || '' });
+  const business = el('input', { type: 'checkbox', checked: !!v.is_business });
+  const note = el('textarea', { value: v.note || '', maxLength: 500 });
+  const renewField = el('label', {}, 'Next renewal', renews), endField = el('label', {}, 'Ends on', ends);
+  const swap = () => { renewField.hidden = status.value !== 'keep'; endField.hidden = status.value !== 'ends on date'; };
+  status.addEventListener('change', swap);
+  swap();
+  const err = el('p', { className: 'err', role: 'alert' });
+  const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
+  const form = el('form', { className: 'evform' }, el('label', {}, 'Name', name), el('label', {}, 'Price', price), el('label', {}, 'How often', often),
+    el('label', {}, 'Status', status), renewField, endField, el('label', {}, 'Billed through', service), el('label', {}, 'Whose account', whose),
+    el('label', {}, 'Paid from', account), el('label', { className: 'check' }, business, 'Business'), el('label', {}, 'Note', note), err, save);
+  form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    err.textContent = '';
+    const text = dollarText(price);
+    if (!name.value.trim()) { err.textContent = 'Add a name.'; return; }
+    if (text && !isDollars(text)) { err.textContent = 'Enter a price, like 9.99.'; return; }
+    if (status.value === 'ends on date' && !ends.value) { err.textContent = 'Choose the date it ends.'; return; }
+    const body = { name: name.value.trim(), price: text ? Number(text) : null, frequency: often.value, billing_service: service.value, whose: whose.value || null,
+      account_id: account.value || null, status: status.value, renewal_date: renews.value || null, ends_on: status.value === 'ends on date' ? ends.value : null,
+      is_business: business.checked, note: note.value.trim() || null };
+    const rows = await busy(save, 'Saving…', () => budgetApi(s ? 'subscriptions?id=eq.' + s.id : 'subscriptions', { method: s ? 'PATCH' : 'POST', body }));
+    if (!rows || !form.isConnected) return;
+    if (rows.length) back('Saved.'); else err.textContent = 'That did not save. Go back and open it again.';
+  });
+  main.append(form);
+}
+
+function debts(notice) {
+  return budgetScreen('Debts', budgetHome, notice, () => budgetApi('debts?select=*&order=balance.desc'), list => {
+    const card = d => {
+      const left = Number(d.balance), pay = Number(d.payment || 0);
+      const months = pay > 0 && left > 0 ? Math.ceil(left / pay) : 0;
+      const b = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: d.name }),
+        el('small', { textContent: left <= 0 ? 'Paid off' : pay ? money(pay) + ' a payment, about ' + months + (months === 1 ? ' payment' : ' payments') + ' left' : 'No payment amount yet' }),
+        d.note ? el('small', { textContent: d.note }) : ''), el('b', { textContent: money(left) }));
+      b.addEventListener('click', () => debtForm(d));
+      return b;
+    };
+    return [el('section', { className: 'budgettop' }, el('p', { textContent: 'Still owed' }), el('h2', { textContent: money(list.reduce((sum, d) => sum + Number(d.balance), 0)) }),
+      el('p', { textContent: 'Update a balance here after you make a payment.' })),
+    button('soft', 'Add a debt', () => debtForm(null)), el('section', { className: 'hubsec' }, ...(list.length ? list.map(card) : [el('p', { className: 'note', textContent: 'No debts listed.' })]))];
+  });
+}
+
+function debtForm(d) {
+  hubGo(d ? d.name : 'Add a debt', () => debts());
+  const name = el('input', { value: d ? d.name : '', maxLength: 80, required: true });
+  const balance = el('input', { value: d ? d.balance : '', inputMode: 'decimal', maxLength: 12, required: true });
+  const payment = el('input', { value: d && d.payment !== null ? d.payment : '', inputMode: 'decimal', maxLength: 12 });
+  const note = el('textarea', { value: (d && d.note) || '', maxLength: 500 });
+  const err = el('p', { className: 'err', role: 'alert' });
+  const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
+  const form = el('form', { className: 'evform' }, el('label', {}, 'Name', name), el('label', {}, 'Balance owed', balance), el('label', {}, 'Usual payment', payment), el('label', {}, 'Note', note), err, save);
+  form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    err.textContent = '';
+    const owed = dollarText(balance), pay = dollarText(payment);
+    if (!name.value.trim()) { err.textContent = 'Add a name.'; return; }
+    if (!isDollars(owed) || (pay && !isDollars(pay))) { err.textContent = 'Enter amounts like 250. Use 0 for a debt that is paid off.'; return; }
+    const body = { name: name.value.trim(), balance: Number(owed), payment: pay ? Number(pay) : null, note: note.value.trim() || null };
+    const rows = await busy(save, 'Saving…', () => budgetApi(d ? 'debts?id=eq.' + d.id : 'debts', { method: d ? 'PATCH' : 'POST', body }));
+    if (!rows || !form.isConnected) return;
+    if (rows.length) debts('Saved.'); else err.textContent = 'That did not save. Go back and open it again.';
+  });
+  main.append(form);
+}

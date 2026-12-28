@@ -71,7 +71,7 @@ function buildSchedule(data, today) {
     if (s.status !== 'keep' || s.price === null) return;
     if (!s.renewal_date) { undated.push(s.name); return; }
     dueDates({ frequency: s.frequency, anchor_date: s.renewal_date }, today, to).filter(d => d >= s.renewal_date)
-      .forEach(day => events.push({ kind: 'sub', name: s.name, day, cents: cents(s.price), account: s.account_id }));
+      .forEach(day => events.push({ kind: 'sub', sub: s, name: s.name, day, cents: cents(s.price), account: s.account_id }));
   });
 
   data.paychecks.forEach(p => {
@@ -88,15 +88,16 @@ function buildSchedule(data, today) {
 }
 
 async function loadBills() {
-  const [accounts, bills, subs, paychecks, payments, cats] = await Promise.all([
+  const [accounts, bills, subs, paychecks, payments, cats, members] = await Promise.all([
     budgetApi('accounts?select=id,name,last4,type,owner,duplicate_of&order=created_at,name'),
     budgetApi('bills?select=*&active=is.true&order=name'),
     budgetApi('subscriptions?select=*&order=name'),
     budgetApi('paychecks?select=*,paycheck_splits(*)'),
     budgetApi('schedule_payments?select=*'),
-    budgetApi('budget_categories?select=id,name&order=sort_order')
+    budgetApi('budget_categories?select=id,name&order=sort_order'),
+    budgetApi('members?select=name&order=name')
   ]);
-  return { accounts, bills, subs, paychecks, payments, cats };
+  return { accounts, bills, subs, paychecks, payments, cats, members };
 }
 
 const acctText = a => a ? a.name + (a.last4 ? ' ••' + a.last4 : '') : '';
@@ -147,9 +148,10 @@ function eventRow(e, data) {
     el('small', { textContent: [a && (pay ? 'into ' : 'from ') + acctText(a), state].filter(Boolean).join(' · ') })),
     el('b', { textContent: (pay ? '+' : '') + dollars(e.cents) })];
   const li = el('li', { className: 'evrow' });
-  // Only bills open for editing here.
-  const row = el(e.bill ? 'button' : 'div', { className: 'ev money' + (pay ? ' payday' : '') + (e.paidOn ? ' settled' : '') }, ...kids);
+  // Paychecks have nothing to edit here.
+  const row = el(pay ? 'div' : 'button', { className: 'ev money' + (pay ? ' payday' : '') + (e.paidOn ? ' settled' : '') }, ...kids);
   if (e.bill) row.addEventListener('click', () => billForm(e.bill, data));
+  if (e.sub) row.addEventListener('click', () => subForm(e.sub, data, billsCalendar));
   li.append(row);
   return li;
 }
@@ -157,15 +159,14 @@ function eventRow(e, data) {
 function billForm(b, data) {
   hubGo(b ? b.name : 'Add a bill', () => billsCalendar());
   const v = b || { name: '', amount: '', frequency: 'monthly', due_day: '', anchor_date: '', account_id: '', type: 'bill', category_id: '', match_text: '' };
-  const pick = (value, options) => { const s = el('select', {}, ...options.map(([k, t]) => el('option', { value: k, textContent: t }))); s.value = value || ''; return s; };
   const name = el('input', { value: v.name, maxLength: 80, required: true });
   const amount = el('input', { value: v.amount === null ? '' : v.amount, inputMode: 'decimal', maxLength: 12, required: true });
-  const often = pick(v.frequency, [['monthly', 'Every month'], ['every 2 weeks', 'Every 2 weeks'], ['yearly', 'Every year']]);
+  const often = pickList(v.frequency, [['monthly', 'Every month'], ['every 2 weeks', 'Every 2 weeks'], ['yearly', 'Every year']]);
   const day = el('input', { type: 'number', inputMode: 'numeric', min: 1, max: 31, value: v.due_day || '' });
   const date = el('input', { type: 'date', value: v.anchor_date || '' });
-  const account = pick(v.account_id, [['', 'Choose'], ...data.accounts.filter(a => !a.duplicate_of && !['brokerage', 'roth'].includes(a.type)).map(a => [a.id, acctText(a) + (a.owner ? ' (' + a.owner + ')' : '')])]);
-  const type = pick(v.type, [['bill', 'Bill'], ['debt payment', 'Debt payment']]);
-  const cat = pick(v.category_id, [['', 'No category'], ...data.cats.map(c => [c.id, c.name])]);
+  const account = pickList(v.account_id, [['', 'Choose'], ...data.accounts.filter(a => !a.duplicate_of && !['brokerage', 'roth'].includes(a.type)).map(a => [a.id, acctText(a) + (a.owner ? ' (' + a.owner + ')' : '')])]);
+  const type = pickList(v.type, [['bill', 'Bill'], ['debt payment', 'Debt payment']]);
+  const cat = pickList(v.category_id, [['', 'No category'], ...data.cats.map(c => [c.id, c.name])]);
   const match = el('input', { value: v.match_text || '', maxLength: 80, placeholder: 'Same as the name' });
   const dayField = el('label', {}, 'Day of the month', day), dateField = el('label', {}, 'Any date it is due', date);
   const swap = () => { dayField.hidden = often.value !== 'monthly'; dateField.hidden = !dayField.hidden; };

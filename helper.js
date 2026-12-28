@@ -40,7 +40,7 @@ async function helperUpcoming() {
 }
 
 function claudeHelper() {
-  hubGo('Ask Claude', budgetHome);
+  budgetGo('Ask Claude', moreMenu, 'more');
   const planErr = el('p', { className: 'err', role: 'alert' });
   const plan = el('div', { style: 'margin-top:12px' });
   const go = el('button', { className: 'btn', textContent: 'Balance this month' });

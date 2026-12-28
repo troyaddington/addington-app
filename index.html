@@ -31,21 +31,8 @@
   li.evrow { padding:0; display:block; border-top:0; }
   .ev small { display:block; color:var(--muted); font-size:14px; overflow-wrap:anywhere; }
   li .ev { width:100%; height:auto; font-size:17px; color:var(--ink); }
-  .ev.money { display:flex; align-items:center; gap:12px; }
-  .ev.money .txt { flex:1; min-width:0; overflow-wrap:anywhere; }
-  .ev.money .txt b { display:block; }
-  .ev.money b { font-weight:600; }
-  div.ev { cursor:default; }
-  .payday > b { color:#3d6b2e; }
-  .settled { opacity:.6; }
   li.evrow + li.evrow { border-top:0; }
-  .budgettop { text-align:center; margin-bottom:16px; }
-  .budgettop h2 { font:600 40px/1.15 Georgia, "Times New Roman", serif; color:var(--brand); margin:2px 0; }
-  .budgettop h2.over, .overtext { color:var(--danger) !important; }
-  .budgettop p { margin:0; color:var(--muted); }
-  .budgettop .months { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
-  .budgettop .months .btn { min-width:48px; font-size:20px; }
-  .budgettop .months .btn[disabled] { opacity:.35; }
+  .overtext { color:var(--danger) !important; }
   .catline { display:flex; justify-content:space-between; gap:12px; }
   .bar { display:block; height:8px; border-radius:4px; background:var(--line); margin:6px 0 4px; overflow:hidden; }
   .bar i { display:block; height:100%; border-radius:4px; background:var(--brand); }
@@ -86,16 +73,18 @@
 </head>
 <body>
 <header>
-  <button id="back" hidden aria-label="Back to home">‹ Home</button>
+  <button id="back" hidden>‹ Home</button>
   <h1 id="title">Addington App</h1>
 </header>
 <main id="main"></main>
 
 <script src="hub.js"></script>
+<script src="budget-ui.js"></script>
 <script src="budget.js"></script>
 <script src="bills.js"></script>
 <script src="subs.js"></script>
 <script src="helper.js"></script>
+<script src="manage.js"></script>
 <script>
 // Paste the deployed Apps Script web app URL here.
 const API_URL = 'https://script.google.com/macros/s/AKfycbw5WMXFqKbHFmhxtV2MFHCqTr8zJO94zdutdqH5eBPlKNISalXWB3PEdq12bFh_5U5PXw/exec';
@@ -137,6 +126,8 @@ function setView(name, title) {
   view = name;
   titleEl.textContent = title;
   backBtn.hidden = name === 'home' || name === 'gate';
+  backBtn.textContent = '‹ Home';
+  document.body.classList.remove('bud');
   main.replaceChildren();
 }
 

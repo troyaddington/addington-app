@@ -112,18 +112,19 @@ function subForm(s, data, back) {
 }
 
 function debts(notice) {
-  return budgetScreen('Debts', budgetHome, notice, () => budgetApi('debts?select=*&order=balance.desc'), list => {
+  return budgetScreen('Debts', budgetHome, notice, () => budgetApi('debt_balances?select=*&order=current_balance.desc'), list => {
     const card = d => {
-      const left = Number(d.balance), pay = Number(d.payment || 0);
+      const left = Number(d.current_balance), pay = Number(d.payment || 0);
       const months = pay > 0 && left > 0 ? Math.ceil(left / pay) : 0;
       const b = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: d.name }),
         el('small', { textContent: left <= 0 ? 'Paid off' : pay ? money(pay) + ' a payment, about ' + months + (months === 1 ? ' payment' : ' payments') + ' left' : 'No payment amount yet' }),
+        d.last_paid ? el('small', { textContent: 'Last payment ' + fmtDate(d.last_paid) }) : '',
         d.note ? el('small', { textContent: d.note }) : ''), el('b', { textContent: money(left) }));
       b.addEventListener('click', () => debtForm(d));
       return b;
     };
-    return [el('section', { className: 'budgettop' }, el('p', { textContent: 'Still owed' }), el('h2', { textContent: money(list.reduce((sum, d) => sum + Number(d.balance), 0)) }),
-      el('p', { textContent: 'Update a balance here after you make a payment.' })),
+    return [el('section', { className: 'budgettop' }, el('p', { textContent: 'Still owed' }), el('h2', { textContent: money(list.reduce((sum, d) => sum + Number(d.current_balance), 0)) }),
+      el('p', { textContent: 'Goes down when a payment shows up at the bank.' })),
     button('soft', 'Add a debt', () => debtForm(null)), el('section', { className: 'hubsec' }, ...(list.length ? list.map(card) : [el('p', { className: 'note', textContent: 'No debts listed.' })]))];
   });
 }
@@ -131,19 +132,23 @@ function debts(notice) {
 function debtForm(d) {
   hubGo(d ? d.name : 'Add a debt', () => debts());
   const name = el('input', { value: d ? d.name : '', maxLength: 80, required: true });
-  const balance = el('input', { value: d ? d.balance : '', inputMode: 'decimal', maxLength: 12, required: true });
+  const balance = el('input', { value: d ? d.current_balance : '', inputMode: 'decimal', maxLength: 12, required: true });
   const payment = el('input', { value: d && d.payment !== null ? d.payment : '', inputMode: 'decimal', maxLength: 12 });
+  const match = el('input', { value: (d && d.match_text) || '', maxLength: 80, placeholder: 'Same as the name' });
   const note = el('textarea', { value: (d && d.note) || '', maxLength: 500 });
   const err = el('p', { className: 'err', role: 'alert' });
   const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
-  const form = el('form', { className: 'evform' }, el('label', {}, 'Name', name), el('label', {}, 'Balance owed', balance), el('label', {}, 'Usual payment', payment), el('label', {}, 'Note', note), err, save);
+  const form = el('form', { className: 'evform' }, el('label', {}, 'Name', name), el('label', {}, 'Balance owed', balance), el('label', {}, 'Usual payment', payment),
+    el('label', {}, 'Name in Transactions', match), el('p', { className: 'filenote', textContent: 'The app uses that name to take payments off the balance.' }), el('label', {}, 'Note', note), err, save);
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
     err.textContent = '';
     const owed = dollarText(balance), pay = dollarText(payment);
     if (!name.value.trim()) { err.textContent = 'Add a name.'; return; }
     if (!isDollars(owed) || (pay && !isDollars(pay))) { err.textContent = 'Enter amounts like 250. Use 0 for a debt that is paid off.'; return; }
-    const body = { name: name.value.trim(), balance: Number(owed), payment: pay ? Number(pay) : null, note: note.value.trim() || null };
+    const body = { name: name.value.trim(), payment: pay ? Number(pay) : null, match_text: match.value.trim() || name.value.trim(), note: note.value.trim() || null };
+    // A balance typed in is what is owed as of today, so only later payments come off it.
+    if (!d || Number(owed) !== Number(d.current_balance)) Object.assign(body, { balance: Number(owed), balance_as_of: dayKey(new Date()) });
     const rows = await busy(save, 'Saving…', () => budgetApi(d ? 'debts?id=eq.' + d.id : 'debts', { method: d ? 'PATCH' : 'POST', body }));
     if (!rows || !form.isConnected) return;
     if (rows.length) debts('Saved.'); else err.textContent = 'That did not save. Go back and open it again.';

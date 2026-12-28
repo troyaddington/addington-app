@@ -39,6 +39,17 @@
   .payday > b { color:#3d6b2e; }
   .settled { opacity:.6; }
   li.evrow + li.evrow { border-top:0; }
+  .budgettop { text-align:center; margin-bottom:16px; }
+  .budgettop h2 { font:600 40px/1.15 Georgia, "Times New Roman", serif; color:var(--brand); margin:2px 0; }
+  .budgettop h2.over, .overtext { color:var(--danger) !important; }
+  .budgettop p { margin:0; color:var(--muted); }
+  .budgettop .months { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
+  .budgettop .months .btn { min-width:48px; font-size:20px; }
+  .budgettop .months .btn[disabled] { opacity:.35; }
+  .catline { display:flex; justify-content:space-between; gap:12px; }
+  .bar { display:block; height:8px; border-radius:4px; background:var(--line); margin:6px 0 4px; overflow:hidden; }
+  .bar i { display:block; height:100%; border-radius:4px; background:var(--brand); }
+  .bar i.over { background:var(--danger); }
   .ev .when { color:var(--accent); font-size:14px; font-weight:600; display:block; }
   .rowbtns { display:flex; gap:8px; margin-bottom:6px; }
   .rowbtns .btn { flex:1; }

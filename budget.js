@@ -45,11 +45,11 @@ async function budgetApi(path, opts) {
   return text ? JSON.parse(text) : null;
 }
 
-// Calls the server function that talks to the banks.
-async function bankApi(action, data) {
+// Calls one of the server functions: "bank" talks to the banks, and "helper" talks to Claude.
+async function serverApi(fn, action, data) {
   if (!budgetSession) { const e = new Error('auth'); e.status = 401; throw e; }
   if (budgetSession.expires < Date.now() + 60000) await refreshBudget();
-  const res = await fetch(BUDGET_URL + '/functions/v1/bank', {
+  const res = await fetch(BUDGET_URL + '/functions/v1/' + fn, {
     method: 'POST', headers: { apikey: BUDGET_KEY, Authorization: 'Bearer ' + budgetSession.access, 'Content-Type': 'application/json' },
     body: JSON.stringify(Object.assign({ action }, data || {}))
   });
@@ -57,6 +57,7 @@ async function bankApi(action, data) {
   if (!res.ok || !out.ok) { const e = new Error(out.error === 'auth' ? 'auth' : 'bank'); e.status = res.status; e.code = out.error; throw e; }
   return out;
 }
+const bankApi = (action, data) => serverApi('bank', action, data);
 
 function budgetFailed(e, err) {
   // Only a rejected login signs you out. A lost signal or a server fault does not.
@@ -151,7 +152,8 @@ function renderBudget(box, cats, spent, month, now) {
     tile('Transactions', 'Fix and mark purchases', () => { TX.filter = 'main'; TX.search = ''; transactions(); }),
     tile('Subscriptions', 'Prices and renewals', () => subscriptions()),
     tile('Debts', 'What is still owed', () => debts()),
-    tile('Bank accounts', 'Balances and connections', () => bankAccounts()));
+    tile('Bank accounts', 'Balances and connections', () => bankAccounts()),
+    tile('Ask Claude', 'Balance the month, ask questions', () => claudeHelper()));
 
   const row = c => {
     const s = used(c.id), t = c.monthly_target === null ? null : Number(c.monthly_target);
@@ -525,6 +527,16 @@ function txForm(t) {
     el('label', { className: 'check' }, transfer, 'Moved between our own accounts'),
     el('label', {}, 'Months this covers', months), el('label', {}, 'Note', note),
     el('label', {}, 'Use the name and category for', remember), save);
+  const filled = el('p', { className: 'filenote', role: 'status', hidden: true });
+  form.prepend(filled);
+  main.append(researchCharge(t, out => {
+    name.value = out.name;
+    if (out.category_id) { cat.value = out.category_id; transfer.checked = false; }
+    suggest();
+    filled.hidden = false;
+    filled.textContent = 'Filled in from Claude. Check it, then tap Save.';
+    form.scrollIntoView({ block: 'start' });
+  }));
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
     err.textContent = '';

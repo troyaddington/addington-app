@@ -92,25 +92,24 @@ function budgetSignIn(msg) {
   main.append(form);
 }
 
+// The month being looked at, as its first day. Empty means the current month.
+let budgetMonth = '';
+const monthStart = (day, n) => { const [y, m] = day.split('-').map(Number); return dayKey(new Date(y, m - 1 + (n || 0), 1, 12)); };
+const monthName = day => localDay(day).toLocaleDateString([], { month: 'long', year: 'numeric' });
+
 async function budgetHome() {
   hubGo('Budget', showHome);
   const err = el('p', { className: 'err', role: 'alert' });
   const box = el('div', {}, el('p', { className: 'note', textContent: 'Loading…' }));
   main.append(err, box);
+  const now = monthStart(dayKey(new Date()));
+  const month = budgetMonth || now;
   try {
-    const [members, cats] = await Promise.all([budgetApi('members?select=user_id'), budgetApi('budget_categories?select=*&order=sort_order')]);
+    const [members, cats, spent] = await Promise.all([budgetApi('members?select=user_id'), budgetApi('budget_categories?select=*&order=sort_order'),
+      budgetApi('rpc/month_spending', { method: 'POST', body: { p_month: month } })]);
     if (!box.isConnected) return;
     if (!members.length) box.replaceChildren(el('p', { className: 'note', textContent: 'This login has not been given access to the family budget yet.' }));
-    else {
-      renderTargets(box, cats);
-      const banks = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: 'Bank accounts' }), el('small', { textContent: 'Balances and connections' })));
-      banks.addEventListener('click', () => bankAccounts());
-      const txs = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: 'Transactions' }), el('small', { textContent: 'Fix categories and mark reimbursed purchases' })));
-      txs.addEventListener('click', () => { TX.filter = 'main'; TX.search = ''; transactions(); });
-      const cal = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: 'Bills & paydays' }), el('small', { textContent: 'What is coming up and what has been paid' })));
-      cal.addEventListener('click', () => billsCalendar());
-      box.prepend(cal, txs, banks);
-    }
+    else renderBudget(box, cats, spent, month, now);
   } catch (e) {
     if (!box.isConnected) return;
     box.replaceChildren();
@@ -127,16 +126,84 @@ async function budgetHome() {
   main.append(out);
 }
 
-function renderTargets(box, cats) {
-  const card = c => {
-    const b = el('button', { className: 'hubcard' }, el('span', { className: 'txt' }, el('b', { textContent: c.name }),
-      el('small', { textContent: (c.monthly_target === null ? 'No target yet' : money(c.monthly_target) + ' a month') + (c.is_business ? ' · not in household totals' : '') })));
-    b.addEventListener('click', () => targetForm(c));
+function renderBudget(box, cats, spent, month, now) {
+  const used = id => Number((spent.find(s => s.category_id === id) || {}).spent || 0);
+  const home = cats.filter(c => !c.is_business);
+  const target = home.reduce((sum, c) => sum + Number(c.monthly_target || 0), 0);
+  const total = home.reduce((sum, c) => sum + used(c.id), used(null));
+  const left = target - total;
+  const current = month === now;
+
+  const step = (label, text, n, off) => {
+    const b = el('button', { className: 'btn soft small', textContent: text, ariaLabel: label, disabled: off });
+    b.addEventListener('click', () => { budgetMonth = monthStart(month, n); budgetHome(); });
     return b;
   };
-  const total = cats.filter(c => !c.is_business).reduce((sum, c) => sum + Number(c.monthly_target || 0), 0);
-  box.replaceChildren(el('div', { className: 'hubhead' }, el('div', {}, el('h2', { textContent: money(total) + ' a month' }), el('p', { textContent: 'Total household targets' }))),
-    ...(cats.length ? cats.map(card) : [el('p', { className: 'note', textContent: 'No categories yet.' })]));
+  const top = el('section', { className: 'budgettop' },
+    el('div', { className: 'months' }, step('Previous month', '‹', -1, false), el('b', { textContent: monthName(month) }), step('Next month', '›', 1, current)),
+    el('p', { textContent: left < 0 ? 'Over budget' : current ? 'Left over this month' : 'Left over' }),
+    el('h2', { className: left < 0 ? 'over' : '', textContent: money(Math.abs(left)) }),
+    el('p', { textContent: money(total) + ' spent of ' + money(target) }));
+
+  const tile = (title, text, fn) => { const b = el('button', { className: 'tile' }, el('b', { textContent: title }), el('span', { textContent: text })); b.addEventListener('click', fn); return b; };
+  const links = el('div', { className: 'tiles' },
+    tile('Bills & paydays', 'What is coming up', () => billsCalendar()),
+    tile('Transactions', 'Fix and mark purchases', () => { TX.filter = 'main'; TX.search = ''; transactions(); }),
+    tile('Bank accounts', 'Balances and connections', () => bankAccounts()));
+
+  const row = c => {
+    const s = used(c.id), t = c.monthly_target === null ? null : Number(c.monthly_target);
+    const over = t !== null && s > t;
+    const note = !c.id ? 'Tap to sort these' : t === null ? 'No target yet' : over ? money(s - t) + ' over' : money(t - s) + ' left';
+    const fill = el('i', { className: over ? 'over' : '' });
+    fill.style.width = Math.max(0, Math.min(100, t ? s / t * 100 : 0)) + '%';
+    const b = el('button', { className: 'hubcard' }, el('span', { className: 'txt' },
+      el('span', { className: 'catline' }, el('b', { textContent: c.name }), el('b', { textContent: money(s) })),
+      el('span', { className: 'bar' }, fill),
+      el('span', { className: 'catline' }, el('small', { className: over ? 'overtext' : '', textContent: note }), el('small', { textContent: t === null ? '' : 'of ' + money(t) }))));
+    b.addEventListener('click', () => categoryMonth(c, month));
+    return b;
+  };
+  const none = used(null) ? [row({ id: null, name: 'No category', monthly_target: null })] : [];
+  const business = cats.filter(c => c.is_business);
+  box.replaceChildren(top, links, el('section', { className: 'hubsec' }, el('h2', { textContent: 'Categories' }),
+    ...(home.length ? home.map(row) : [el('p', { className: 'note', textContent: 'No categories yet.' })]), ...none),
+  ...(business.length ? [el('section', { className: 'hubsec' }, el('h2', { textContent: 'Business' }), el('p', { className: 'filenote', textContent: 'Kept out of the totals above.' }), ...business.map(row))] : []));
+}
+
+// One category in one month: its target and the charges behind the number.
+async function categoryMonth(c, month, notice) {
+  hubGo(c.name, budgetHome);
+  TX.back = saved => categoryMonth(c, month, saved);
+  const msg = el('p', { className: 'note', role: 'status', textContent: notice || '', hidden: !notice });
+  const err = el('p', { className: 'err', role: 'alert' });
+  const box = el('div', {}, el('p', { className: 'note', textContent: 'Loading…' }));
+  main.append(msg, err, box);
+  try {
+    const [shares, cats, accounts] = await Promise.all([
+      budgetApi('rpc/month_charges?category_id=' + (c.id ? 'eq.' + c.id : 'is.null'), { method: 'POST', body: { p_month: month } }),
+      budgetApi('budget_categories?select=*&order=sort_order'), budgetApi('accounts?select=id,name,last4')]);
+    // Long lists are asked for in parts, because a web address can only be so long.
+    const parts = [];
+    for (let i = 0; i < shares.length; i += 80) parts.push(shares.slice(i, i + 80).map(m => m.transaction_id));
+    const rows = (await Promise.all(parts.map(ids => budgetApi('transactions?select=' + TX_FIELDS + '&id=in.(' + ids.join(',') + ')')))).flat();
+    if (!box.isConnected) return;
+    TX.cats = cats; TX.accounts = accounts;
+    rows.sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : b.amount - a.amount);
+    const facts = [['Month', monthName(month)], ['Spent', money(shares.reduce((sum, m) => sum + Number(m.share), 0))]];
+    if (c.id) facts.push(['Target', c.monthly_target === null ? 'None yet' : money(c.monthly_target)]);
+    const nodes = [el('dl', { className: 'facts' }, ...facts.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))))];
+    if (c.id) {
+      const edit = el('button', { className: 'btn soft', textContent: 'Change target', style: 'margin-bottom:14px' });
+      edit.addEventListener('click', () => targetForm(c));
+      nodes.push(edit);
+    }
+    box.replaceChildren(...nodes, ...(rows.length ? rows.map(t => txCard(t, () => txForm(t))) : [el('p', { className: 'note', textContent: 'Nothing this month.' })]));
+  } catch (e) {
+    if (!box.isConnected) return;
+    box.replaceChildren();
+    budgetFailed(e, err);
+  }
 }
 
 function targetForm(c) {
@@ -327,7 +394,7 @@ function accountForm(a, accounts, owners) {
 }
 
 // The list keeps its filter and search while you open a transaction and come back.
-const TX = { filter: 'main', search: '', cats: [], accounts: [] };
+const TX = { filter: 'main', search: '', cats: [], accounts: [], back: null };
 const TX_PAGE = 50;
 const TX_FILTERS = {
   main: ['Spending and income', 'is_transfer=is.false&is_venmo=is.false&flag=eq.Normal'],
@@ -369,6 +436,7 @@ function txQuery(offset) {
 
 async function transactions(notice) {
   hubGo('Transactions', budgetHome);
+  TX.back = transactions;
   const msg = el('p', { className: 'note', role: 'status', textContent: notice || '', hidden: !notice });
   const err = el('p', { className: 'err', role: 'alert' });
   const filter = el('select', {}, ...Object.entries(TX_FILTERS).map(([k, f]) => el('option', { value: k, textContent: f[0] })));
@@ -411,7 +479,7 @@ async function transactions(notice) {
 }
 
 function txForm(t) {
-  hubGo(txName(t), () => transactions());
+  hubGo(txName(t), () => TX.back());
   const err = el('p', { className: 'err', role: 'alert' });
   const facts = [['Amount', txAmount(t) + (t.amount < 0 ? ' in' : '')], ['Date', fmtDate(t.date)], ['Account', accountName(t.account_id)], ['Bank wording', t.raw_merchant]];
   main.append(el('dl', { className: 'facts' }, ...facts.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v })))));
@@ -457,7 +525,7 @@ function txForm(t) {
     if (!Number.isInteger(n) || n < 1 || n > 24) { err.textContent = 'Months has to be a whole number from 1 to 24.'; err.scrollIntoView({ block: 'center' }); return; }
     const others = await busy(save, 'Saving…', () => budgetApi('rpc/save_fix', { method: 'POST', body: {
       p_id: t.id, p_merchant: name.value, p_category: cat.value || null, p_transfer: transfer.checked, p_periods: n, p_note: note.value, p_remember: remember.value } }));
-    if (typeof others === 'number' && form.isConnected) transactions('Saved.' + (others ? ' Also updated ' + others + (others === 1 ? ' other.' : ' others.') : ''));
+    if (typeof others === 'number' && form.isConnected) TX.back('Saved.' + (others ? ' Also updated ' + others + (others === 1 ? ' other.' : ' others.') : ''));
   });
   main.append(form);
 }

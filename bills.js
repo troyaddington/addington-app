@@ -176,14 +176,16 @@ function billForm(b, data, back, category, start) {
   const cat = pickList(v.category_id, [['', 'No category'], ...data.cats.map(c => [c.id, c.name])]);
   const match = el('input', { value: v.match_text || '', maxLength: 80, placeholder: 'Same as the name' });
   const dayField = el('label', {}, 'Day it is due (optional)', day), dateField = el('label', {}, 'Any date it is due (optional)', date);
-  const swap = () => { dayField.hidden = often.value !== 'monthly'; dateField.hidden = !dayField.hidden; };
+  const ahead = pickList(v.paid_ahead ? 'yes' : 'no', [['no', 'The month it is paid'], ['yes', 'The month before it is due']]);
+  const aheadField = field('Counts in', ahead, 'Choose the month before for a bill like rent that is paid with last month\'s money.');
+  const swap = () => { dayField.hidden = often.value !== 'monthly'; dateField.hidden = !dayField.hidden; aheadField.hidden = dayField.hidden; };
   often.addEventListener('change', swap);
   swap();
   const err = el('p', { className: 'err', role: 'alert' });
   const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
   const form = el('form', { className: 'evform' }, el('label', {}, 'Name', name), el('label', {}, 'Amount', amount), el('label', {}, 'How often', often), dayField, dateField,
     el('label', {}, 'Category', cat), el('label', {}, 'Pulls from', account),
-    field('Name in Transactions', match, 'The app uses that name to see when it has been paid.'), moreOptions(v.type !== 'bill', el('label', {}, 'Type', type)), err, save);
+    field('Name in Transactions', match, 'The app uses that name to see when it has been paid.'), moreOptions(v.type !== 'bill' || v.paid_ahead, aheadField, el('label', {}, 'Type', type)), err, save);
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
     err.textContent = '';
@@ -193,7 +195,7 @@ function billForm(b, data, back, category, start) {
     if (monthly && day.value && !(Number.isInteger(d) && d >= 1 && d <= 31)) { err.textContent = 'The day has to be from 1 to 31.'; return; }
     if (!account.value && (monthly ? day.value : date.value)) { err.textContent = 'Choose the account it pulls from.'; return; }
     const body = { name: name.value.trim(), amount: Number(text), frequency: often.value, due_day: monthly ? d || null : null, anchor_date: monthly ? null : date.value || null,
-      account_id: account.value || null, type: type.value, category_id: cat.value || null, match_text: match.value.trim() || name.value.trim() };
+      account_id: account.value || null, type: type.value, paid_ahead: monthly && !!d && ahead.value === 'yes', category_id: cat.value || null, match_text: match.value.trim() || name.value.trim() };
     const rows = await busy(save, 'Saving…', () => budgetApi(b ? 'bills?id=eq.' + b.id : 'bills', { method: b ? 'PATCH' : 'POST', body }));
     if (!rows || !form.isConnected) return;
     if (rows.length) leave('Saved.'); else err.textContent = 'That did not save. Go back and open it again.';

@@ -108,11 +108,17 @@ async function budgetHome(notice, again) {
   try {
     const [members, plan, spent, alerts, info] = await Promise.all([budgetApi('members?select=user_id'), loadPlan(month),
       budgetApi('rpc/month_spending', { method: 'POST', body: { p_month: month } }), loadSubAlerts(), loadItems(month)]);
+    info.plan = plan;
     if (!box.isConnected) return;
     if (!members.length) { box.replaceChildren(el('p', { className: 'note', textContent: 'This login has not been given access to the family budget yet.' }), button('quiet', 'Sign out of Budget', budgetSignOut)); return; }
     renderBudget(box, plan, spent, now, alerts, info);
-    if (again === true && homeScroll) window.scrollTo(0, homeScroll);
-    if (month === now) { comingUp(box.querySelector('.soon'), info.bills); debtCard(box.querySelector('.debts')); }
+    const cards = month === now ? [comingUp(box.querySelector('.soon'), info.bills), debtCard(box.querySelector('.debts')), fundCard(box.querySelector('.funds'), info.funds)] : [];
+    if (again !== true || !homeScroll) return;
+    window.scrollTo(0, homeScroll);
+    // The cards above load a moment later and push the page down, so go back to the same place unless someone has scrolled since.
+    const at = window.scrollY;
+    await Promise.all(cards);
+    if (box.isConnected && Math.abs(window.scrollY - at) < 2) window.scrollTo(0, homeScroll);
   } catch (e) {
     if (!box.isConnected) return;
     box.replaceChildren();
@@ -153,7 +159,7 @@ function renderBudget(box, plan, spent, now, alerts, info) {
   } else top = planHero(plan, months);
   const attention = subAlertRows(alerts, () => subscriptions());
   const business = cats.filter(c => c.is_business);
-  box.replaceChildren(top, ...(attention.length ? [listOf(attention)] : []), ...(month > now ? [] : [monthSoFar(plan, used, !past)]), el('div', { className: 'debts' }),
+  box.replaceChildren(top, ...(attention.length ? [listOf(attention)] : []), ...(month > now ? [] : [monthSoFar(plan, used, !past)]), el('div', { className: 'funds' }), el('div', { className: 'debts' }),
     ...planGroups(plan, used, c => categoryMonth(c, month), info), ...(past ? [] : [incomeGroup(plan, info)]), el('div', { className: 'soon' }),
     ...(business.length ? [planGroup('Business', '', business.map(c => el('div', { className: 'cat' }, row({ title: c.name, small: ['Kept out of the plan above'], right: whole(used(c.id)), rightSmall: 'spent', go: away(() => categoryMonth(c, month)) }), itemLines(c, plan.planned(c), info))))] : []));
 }
@@ -169,6 +175,7 @@ async function categoryMonth(c, month, notice) {
     const [shares, plan, accounts, info] = await Promise.all([
       budgetApi('rpc/month_charges?category_id=' + (c.id ? 'eq.' + c.id : 'is.null'), { method: 'POST', body: { p_month: month } }),
       loadPlan(month), budgetApi('accounts?select=id,name,last4'), loadItems(month)]);
+    info.plan = plan;
     const cats = plan.cats;
     c = byId(cats, c.id) || c;
     // Long lists are asked for in parts, because a web address can only be so long.
@@ -527,7 +534,7 @@ function txForm(t) {
       p_id: t.id, p_merchant: name.value, p_category: cat.value || null, p_transfer: transfer.checked, p_periods: n, p_note: note.value, p_remember: remember.value } }));
     if (typeof others === 'number' && form.isConnected) TX.back('Saved.' + (others ? ' Also updated ' + others + (others === 1 ? ' other.' : ' others.') : ''));
   });
-  main.append(form, claude);
+  main.append(form, claude, group('Fund', [row({ title: 'Make it a fund', small: ['Set money aside for this in a SoFi vault'], icon: 'bank', chev: true, go: () => fundFrom(t, TX.back) })]));
   txRule(t);
 }
 

@@ -4,13 +4,13 @@ try { showItems = localStorage.getItem('budgetItems') !== 'off'; } catch (e) {}
 
 // Everything the items need for one month, on top of the plan.
 async function loadItems(month) {
-  const [bills, debtList, shares] = await Promise.all([loadBills(), budgetApi('debt_balances?select=*&order=name'), budgetApi('rpc/month_charges', { method: 'POST', body: { p_month: month } })]);
+  const [bills, debtList, funds, shares] = await Promise.all([loadBills(), budgetApi('debt_balances?select=*&order=name'), loadFunds(), budgetApi('rpc/month_charges', { method: 'POST', body: { p_month: month } })]);
   // Long lists are asked for in parts, because a web address can only be so long.
   const parts = [];
   for (let i = 0; i < shares.length; i += 80) parts.push(shares.slice(i, i + 80).map(s => s.transaction_id));
   const rows = (await Promise.all(parts.map(ids => budgetApi('transactions?select=id,date,merchant,raw_merchant&id=in.(' + ids.join(',') + ')')))).flat();
   const charges = shares.map(s => Object.assign({}, byId(rows, s.transaction_id), { category_id: s.category_id, share: Number(s.share) }));
-  return { month, bills, debtList, charges };
+  return { month, bills, debtList, funds, charges, plan: null };
 }
 
 // The set prices in one category. A yearly price counts one month of it. An every-2-weeks price counts each payment due in the month.
@@ -28,6 +28,10 @@ function setItems(c, info) {
   const home = (data.bills.find(b => b.type === 'debt payment' && b.category_id) || {}).category_id || (data.cats.find(x => /debt/i.test(x.name)) || {}).id;
   if (c.id === home) debtList.filter(d => Number(d.payment) && Number(d.current_balance) > 0 && !data.bills.some(b => cleanText(b.match_text || b.name) === cleanText(d.match_text || d.name)))
     .forEach(d => add('debt', d, d.name, d.match_text || d.name, Math.min(d.payment, d.current_balance), 'monthly', []));
+  // Funds come last, because one can take what the rest leaves. One that holds the whole plan has no price of its own.
+  const mine = info.funds.filter(f => f.category_id === c.id), fund = (f, price) => add('fund', f, f.name, '', price, 'monthly', []);
+  mine.filter(f => f.takes !== 'left').forEach(f => fund(f, f.takes === 'amount' ? f.amount : null));
+  if (info.plan) mine.filter(f => f.takes === 'left').forEach((f, n) => fund(f, n ? 0 : Math.max(0, cents(info.plan.planned(c)) - cents(sumOf(out, i => i.price))) / 100));
   return out;
 }
 
@@ -50,25 +54,29 @@ function itemize(c, info) {
 }
 
 const itemNote = i => {
+  if (i.kind === 'fund') return money(i.thing.balance) + ' in the vault' + (i.thing.takes === 'left' ? ' · Gets what is left' : '');
   const every = i.full === null ? '' : i.often === 'yearly' ? money(i.full) + ' a year, one month of it' : i.often === 'every 2 weeks' ? (i.due.length || 2) + ' payments of ' + money(i.full) : '';
   const day = d => localDay(d).toLocaleDateString([], { month: 'short', day: 'numeric' });
   const paid = i.charges ? (i.price !== null && cents(i.paid) === cents(i.price) ? 'Paid' : 'Paid ' + money(i.paid)) : i.due.length ? 'Due ' + i.due.map(day).join(', ').replace(/, ([^,]*)$/, ' and $1') : '';
   return [every, paid].filter(Boolean).join(' · ');
 };
-const itemPrice = i => i.price === null ? 'No price' : money(i.price);
+const itemPrice = i => i.price === null ? (i.kind === 'fund' ? 'Whole plan' : 'No price') : money(i.price);
 
 // How the set prices compare with the plan. Categories without any are only a list of stores.
 function itemGap(list, plan) {
-  if (!list.items.length || plan === null) return null;
+  if (!list.items.some(i => i.price !== null) || plan === null) return null;
   const gap = plan - list.total;
   if (gap <= -1) return { text: 'Items add up to more than the plan', amount: money(-gap) + ' over', over: true };
   if (gap >= 1) return { text: 'Rest of the plan', amount: money(gap), over: false };
   return null;
 }
 
-const openItem = (i, data, back) => i.kind === 'bill' ? billForm(i.thing, data, back) : i.kind === 'sub' ? subForm(i.thing, data, back) : debtForm(i.thing, back);
+const openItem = (i, data, back) => i.kind === 'bill' ? billForm(i.thing, data, back) : i.kind === 'sub' ? subForm(i.thing, data, back) : i.kind === 'fund' ? fundForm(i.thing, back) : debtForm(i.thing, back);
 const holdsSubs = c => c.is_business || /subscri/i.test(c.name);
-const addItem = (c, data, back) => holdsSubs(c) ? subForm(null, data, back, c.is_business) : billForm(null, data, back, c.id);
+function addItem(c, data, back) {
+  if (holdsSubs(c)) subForm(null, data, back, c.is_business); else billForm(null, data, back, c.id);
+  if (!c.is_business) main.append(group('Setting money aside?', [row({ title: 'Make it a fund', small: ['Goes into a SoFi vault each month'], icon: 'bank', chev: true, go: () => fundForm(null, back, { category_id: c.id }) })]));
+}
 
 // Going into a line from the long Budget screen and back returns to the same place.
 let homeScroll = 0;
@@ -105,7 +113,8 @@ function itemGroups(c, plan, info, back) {
     await budgetApi('rpc/save_plan', { method: 'POST', body: { p_month: info.month, p_plans: [{ category_id: c.id, amount: list.total.toFixed(2) }], p_every: every } });
     if (match.isConnected) back('The plan now matches the items.');
   })) : '';
-  return [group('Items', rows, linkBtn('Add', () => addItem(c, data, back)), list.items.length ? money(list.total) + ' in set prices. Tap one to change it.' : 'Nothing with a set price here yet.'), match,
+  const rest = gap && !gap.over && !c.is_business && !info.funds.some(f => f.category_id === c.id) ? button('soft', 'Put the other ' + gap.amount + ' in a fund', () => fundForm(null, back, { category_id: c.id, takes: 'left' })) : '';
+  return [group('Items', rows, linkBtn('Add', () => addItem(c, data, back)), list.items.length ? money(list.total) + ' in set prices. Tap one to change it.' : 'Nothing with a set price here yet.'), rest, match,
     ...(list.stores.length ? [group(list.items.length ? 'Also charged' : 'By store', list.stores.map(s => row({ title: s.name, small: [s.ids.length > 1 && s.ids.length + ' charges'], right: money(s.spent), chev: true, go: () => storeCharges(s, c, info, back) })))] : [])];
 }
 

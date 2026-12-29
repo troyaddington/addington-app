@@ -113,7 +113,7 @@ function monthSoFar(plan, used, current) {
 
 // Every category's amount on one screen, counting down to zero while you type.
 function planMonth(month, focus) {
-  return budgetScreen('Plan ' + shortMonth(month), budgetHome, '', async () => { const [plan, info] = await Promise.all([loadPlan(month), loadItems(month)]); return Object.assign(plan, { info }); }, plan => {
+  return budgetScreen('Plan ' + shortMonth(month), budgetHome, '', async () => { const [plan, info] = await Promise.all([loadPlan(month), loadItems(month)]); info.plan = plan; return Object.assign(plan, { info }); }, plan => {
     const fields = plan.home.map(c => ({ c, was: plan.planned(c), input: el('input', { value: plan.planned(c) === null ? '' : plan.planned(c), inputMode: 'decimal', maxLength: 12, placeholder: '0', ariaLabel: c.name }) }));
     const top = el('div', { className: 'countdown', role: 'status' }), err = el('p', { className: 'err', role: 'alert' });
     const count = () => {
@@ -123,7 +123,7 @@ function planMonth(month, focus) {
       top.classList.toggle('done', isZero(left));
     };
     const line = f => {
-      const { c } = f, usual = c.monthly_target === null ? null : Number(c.monthly_target), list = setItems(c, plan.info), extra = plan.pay.flatMap(x => x.days.length ? x.extras.filter(s => s.category_id === c.id).map(s => whole(s.amount) + ' comes from ' + x.p.who + '\'s last check') : []);
+      const { c } = f, usual = c.monthly_target === null ? null : Number(c.monthly_target), list = setItems(c, plan.info).filter(i => i.price !== null && (i.kind !== 'fund' || i.thing.takes === 'amount')), extra = plan.pay.flatMap(x => x.days.length ? x.extras.filter(s => s.category_id === c.id).map(s => whole(s.amount) + ' comes from ' + x.p.who + '\'s last check') : []);
       f.input.addEventListener('input', count);
       return el('label', { className: 'row' }, el('span', { className: 'txt' }, el('b', { textContent: c.name }), ...[plan.own(c.id) && 'Usually ' + (usual === null ? 'no plan' : whole(usual)), list.length && (list.length === 1 ? 'Its bill is ' : list.length + ' items add up to ') + money(sumOf(list, i => i.price)), ...extra].filter(Boolean).map(t => el('small', { textContent: t }))), f.input);
     };

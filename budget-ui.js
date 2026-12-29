@@ -115,7 +115,7 @@
   .switch + div > .group:first-child { margin-top:0; }
   .switch button { flex:1; min-height:44px; border:0; border-radius:10px; background:none; color:var(--muted); font:600 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; cursor:pointer; }
   .switch button[aria-pressed=true] { background:#fff; color:var(--ink); }
-  .debts { margin-top:12px; }
+  .debts, .funds { margin-top:12px; }
   .countdown { position:sticky; top:calc(72px + env(safe-area-inset-top)); z-index:4; background:#fff1df; color:#6e3a0c; border-radius:14px; padding:12px 16px; margin-bottom:12px; text-align:center; box-shadow:0 4px 12px rgba(29,40,48,.12); }
   .countdown b { font-size:22px; }
   .countdown.done { background:#d9eae0; color:#1f5237; }
@@ -150,6 +150,7 @@ const ICONS = {
   pay: '<rect x="3" y="6.5" width="18" height="11.5" rx="2"/><circle cx="12" cy="12.2" r="2.6"/>',
   alert: '<path d="M12 4l9 16H3zM12 10v4.5M12 17.3h.01"/>',
   swap: '<path d="M4 8.5h15M15.5 5L19 8.5 15.5 12M20 15.5H5M8.5 12L5 15.5 8.5 19"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   help: '<circle cx="12" cy="12" r="8.5"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.6 2.3c-.8.4-1.1.9-1.1 1.7M12 16.7h.01"/>'
 };
 function icon(name) {

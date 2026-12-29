@@ -3,7 +3,7 @@ function moreMenu() {
   budgetGo('More', showHome, 'more');
   const item = (title, text, ic, go) => row({ title, small: [text], icon: ic, chev: true, go });
   main.append(
-    group('Money', [item('Debts', 'Payoff dates and what is owed', 'card', () => debts()), item('Bank accounts', 'Balances and connections', 'bank', () => bankAccounts()), item('Ask Claude', 'Balance the month, ask questions', 'spark', () => claudeHelper())]),
+    group('Money', [item('Debts', 'Payoff dates and what is owed', 'card', () => debts()), item('Funds', 'Money set aside in SoFi vaults', 'bank', () => fundsHome()), item('Bank accounts', 'Balances and connections', 'bank', () => bankAccounts()), item('Ask Claude', 'Balance the month, ask questions', 'spark', () => claudeHelper())]),
     group('Setup', [item('Rules', 'How charges are named and sorted', 'rules', () => rulesHome()), item('Categories & groups', 'Add, rename, reorder or remove', 'pie', () => categories(moreMenu)),
       item('Paychecks', 'Who, how much and when', 'pay', () => paychecks(moreMenu)), item('Bills', 'Add or change what is due', 'calendar', () => billsCalendar()), item('Subscriptions', 'Prices, renewals and status', 'repeat', () => subscriptions())]),
     button('quiet', 'Sign out of Budget', budgetSignOut));

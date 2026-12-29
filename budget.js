@@ -98,7 +98,7 @@ let budgetMonth = '';
 const monthStart = (day, n) => { const [y, m] = day.split('-').map(Number); return dayKey(new Date(y, m - 1 + (n || 0), 1, 12)); };
 const monthName = day => localDay(day).toLocaleDateString([], { month: 'long', year: 'numeric' });
 
-async function budgetHome(notice) {
+async function budgetHome(notice, again) {
   budgetGo('Budget', showHome, 'budget');
   const err = el('p', { className: 'err', role: 'alert' });
   const box = el('div', {}, el('p', { className: 'note', textContent: 'Loading…' }));
@@ -106,12 +106,13 @@ async function budgetHome(notice) {
   const now = monthStart(dayKey(new Date()));
   const month = budgetMonth || now;
   try {
-    const [members, plan, spent, alerts] = await Promise.all([budgetApi('members?select=user_id'), loadPlan(month),
-      budgetApi('rpc/month_spending', { method: 'POST', body: { p_month: month } }), loadSubAlerts()]);
+    const [members, plan, spent, alerts, info] = await Promise.all([budgetApi('members?select=user_id'), loadPlan(month),
+      budgetApi('rpc/month_spending', { method: 'POST', body: { p_month: month } }), loadSubAlerts(), loadItems(month)]);
     if (!box.isConnected) return;
     if (!members.length) { box.replaceChildren(el('p', { className: 'note', textContent: 'This login has not been given access to the family budget yet.' }), button('quiet', 'Sign out of Budget', budgetSignOut)); return; }
-    renderBudget(box, plan, spent, now, alerts);
-    if (month === now) { comingUp(box.querySelector('.soon')); debtCard(box.querySelector('.debts')); }
+    renderBudget(box, plan, spent, now, alerts, info);
+    if (again === true && homeScroll) window.scrollTo(0, homeScroll);
+    if (month === now) { comingUp(box.querySelector('.soon'), info.bills); debtCard(box.querySelector('.debts')); }
   } catch (e) {
     if (!box.isConnected) return;
     box.replaceChildren();
@@ -126,18 +127,14 @@ function budgetSignOut() {
   showHome();
 }
 
-// The next week of bills and paydays. The budget above works without it, so a failure here stays quiet.
-async function comingUp(box) {
-  try {
-    const today = dayKey(new Date());
-    const data = await loadBills();
-    if (!box.isConnected) return;
-    const next = buildSchedule(data, today).events.filter(e => !e.missed && !e.paidOn && e.day <= addDays(today, 7));
-    if (next.length) box.replaceChildren(group('Next 7 days', next.slice(0, 4).map(e => eventRow(e, data, true)), linkBtn(next.length > 4 ? 'See all ' + next.length : 'See all', () => billsCalendar())));
-  } catch (e) { /* Shown in full on the Bills screen, with its own message. */ }
+// The next week of bills and paydays.
+function comingUp(box, data) {
+  const today = dayKey(new Date());
+  const next = buildSchedule(data, today).events.filter(e => !e.missed && !e.paidOn && e.day <= addDays(today, 7));
+  if (next.length) box.replaceChildren(group('Next 7 days', next.slice(0, 4).map(e => eventRow(e, data, true)), linkBtn(next.length > 4 ? 'See all ' + next.length : 'See all', () => billsCalendar())));
 }
 
-function renderBudget(box, plan, spent, now, alerts) {
+function renderBudget(box, plan, spent, now, alerts, info) {
   const { month, cats } = plan;
   const used = id => Number((spent.find(s => s.category_id === id) || {}).spent || 0);
   const step = (label, text, n, off) => {
@@ -157,21 +154,21 @@ function renderBudget(box, plan, spent, now, alerts) {
   const attention = subAlertRows(alerts, () => subscriptions());
   const business = cats.filter(c => c.is_business);
   box.replaceChildren(top, ...(attention.length ? [listOf(attention)] : []), ...(month > now ? [] : [monthSoFar(plan, used, !past)]), el('div', { className: 'debts' }),
-    ...planGroups(plan, used, c => categoryMonth(c, month)), ...(past ? [] : [incomeGroup(plan)]), el('div', { className: 'soon' }),
-    ...(business.length ? [planGroup('Business', '', business.map(c => row({ title: c.name, small: ['Kept out of the plan above'], right: whole(used(c.id)), rightSmall: 'spent', go: () => categoryMonth(c, month) })))] : []));
+    ...planGroups(plan, used, c => categoryMonth(c, month), info), ...(past ? [] : [incomeGroup(plan, info)]), el('div', { className: 'soon' }),
+    ...(business.length ? [planGroup('Business', '', business.map(c => el('div', { className: 'cat' }, row({ title: c.name, small: ['Kept out of the plan above'], right: whole(used(c.id)), rightSmall: 'spent', go: away(() => categoryMonth(c, month)) }), itemLines(c, plan.planned(c), info))))] : []));
 }
 
 // One category in one month: its target and the charges behind the number.
 async function categoryMonth(c, month, notice) {
-  budgetGo(c.name, budgetHome);
+  budgetGo(c.name, () => backHome());
   TX.back = saved => categoryMonth(c, month, saved);
   const err = el('p', { className: 'err', role: 'alert' });
   const box = el('div', {}, el('p', { className: 'note', textContent: 'Loading…' }));
   main.append(savedNote(notice), err, box);
   try {
-    const [shares, plan, accounts] = await Promise.all([
+    const [shares, plan, accounts, info] = await Promise.all([
       budgetApi('rpc/month_charges?category_id=' + (c.id ? 'eq.' + c.id : 'is.null'), { method: 'POST', body: { p_month: month } }),
-      loadPlan(month), budgetApi('accounts?select=id,name,last4')]);
+      loadPlan(month), budgetApi('accounts?select=id,name,last4'), loadItems(month)]);
     const cats = plan.cats;
     c = byId(cats, c.id) || c;
     // Long lists are asked for in parts, because a web address can only be so long.
@@ -187,6 +184,7 @@ async function categoryMonth(c, month, notice) {
       el('p', { textContent: t === null ? 'spent' : over ? 'over the ' + whole(t) + ' planned' : 'left of ' + whole(t) }), ...(t === null ? [] : [bar(total, t), el('p', { className: 'num', textContent: money(total) + ' spent' })]))];
     const again = saved => categoryMonth(c, month, saved);
     if (c.id) nodes.push(el('div', { className: 'rowbtns' }, ...(c.is_business ? [] : [button('soft', 'Change plan', () => planMonth(month, c.id)), button('soft', 'Move money', () => moveMoney(c, month, again))]), button('soft', 'Edit', () => categoryForm(c, cats, again))));
+    if (c.id) nodes.push(...itemGroups(c, t, info, saved => categoryMonth(c, month, saved)), el('h2', { className: 'alltx', textContent: 'Every charge' }));
     box.replaceChildren(...nodes, ...(rows.length ? txDays(rows) : [el('p', { className: 'note', textContent: 'Nothing this month.' })]));
   } catch (e) {
     if (!box.isConnected) return;

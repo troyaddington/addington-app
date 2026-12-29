@@ -67,9 +67,9 @@ function subscriptions(notice) {
   }, 'subs');
 }
 
-function subForm(s, data, back) {
+function subForm(s, data, back, isBusiness) {
   budgetGo(s ? s.name : 'Add a subscription', () => back());
-  const v = s || { name: '', price: '', frequency: 'monthly', billing_service: 'direct', status: 'keep' };
+  const v = s || { name: '', price: '', frequency: 'monthly', billing_service: 'direct', status: 'keep', is_business: isBusiness };
   const name = el('input', { value: v.name, maxLength: 80, required: true });
   const price = el('input', { value: v.price === null ? '' : v.price, inputMode: 'decimal', maxLength: 12 });
   const often = pickList(v.frequency, [['monthly', 'Every month'], ['yearly', 'Every year']]);
@@ -82,6 +82,7 @@ function subForm(s, data, back) {
   const ends = el('input', { type: 'date', value: v.ends_on || '' });
   const business = el('input', { type: 'checkbox', checked: !!v.is_business });
   const note = el('textarea', { value: v.note || '', maxLength: 500 });
+  const match = el('input', { value: v.match_text || '', maxLength: 80, placeholder: 'Same as the name' });
   const renewField = el('label', {}, 'Next renewal', renews), endField = el('label', {}, 'Ends on', ends);
   const swap = () => { renewField.hidden = status.value !== 'keep'; endField.hidden = status.value !== 'ends on date'; };
   status.addEventListener('change', swap);
@@ -90,7 +91,7 @@ function subForm(s, data, back) {
   const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
   const form = el('form', { className: 'evform' }, el('label', {}, 'Name', name), el('label', {}, 'Price', price), el('label', {}, 'How often', often),
     el('label', {}, 'Status', status), renewField, endField, el('label', {}, 'Billed through', service), el('label', {}, 'Whose account', whose),
-    el('label', {}, 'Paid from', account), el('label', { className: 'check' }, business, 'Business'), el('label', {}, 'Note', note), err, save);
+    el('label', {}, 'Paid from', account), el('label', { className: 'check' }, business, 'Business'), field('Name in Transactions', match, 'The app uses that name to find its charges.'), el('label', {}, 'Note', note), err, save);
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
     err.textContent = '';
@@ -100,7 +101,9 @@ function subForm(s, data, back) {
     if (status.value === 'ends on date' && !ends.value) { err.textContent = 'Choose the date it ends.'; return; }
     const body = { name: name.value.trim(), price: text ? Number(text) : null, frequency: often.value, billing_service: service.value, whose: whose.value || null,
       account_id: account.value || null, status: status.value, renewal_date: renews.value || null, ends_on: status.value === 'ends on date' ? ends.value : null,
-      is_business: business.checked, note: note.value.trim() || null };
+      is_business: business.checked, note: note.value.trim() || null, match_text: match.value.trim() || null };
+    // After a new name, its charges are still found by the old one.
+    if (s && !body.match_text && body.name !== s.name) body.match_text = s.name;
     const rows = await busy(save, 'Saving…', () => budgetApi(s ? 'subscriptions?id=eq.' + s.id : 'subscriptions', { method: s ? 'PATCH' : 'POST', body }));
     if (!rows || !form.isConnected) return;
     if (rows.length) back('Saved.'); else err.textContent = 'That did not save. Go back and open it again.';
@@ -135,8 +138,9 @@ function debts(notice) {
   }, 'more');
 }
 
-function debtForm(d) {
-  budgetGo(d ? d.name : 'Add a debt', () => debts());
+function debtForm(d, back) {
+  const leave = back || debts;
+  budgetGo(d ? d.name : 'Add a debt', () => leave());
   const name = el('input', { value: d ? d.name : '', maxLength: 80, required: true });
   const balance = el('input', { value: d ? d.current_balance : '', inputMode: 'decimal', maxLength: 12, required: true });
   const payment = el('input', { value: d && d.payment !== null ? d.payment : '', inputMode: 'decimal', maxLength: 12 });
@@ -158,12 +162,12 @@ function debtForm(d) {
     if (!d || Number(owed) !== Number(d.current_balance)) Object.assign(body, { balance: Number(owed), balance_as_of: dayKey(new Date()) });
     const rows = await busy(save, 'Saving…', () => budgetApi(d ? 'debts?id=eq.' + d.id : 'debts', { method: d ? 'PATCH' : 'POST', body }));
     if (!rows || !form.isConnected) return;
-    if (rows.length) debts('Saved.'); else err.textContent = 'That did not save. Go back and open it again.';
+    if (rows.length) leave('Saved.'); else err.textContent = 'That did not save. Go back and open it again.';
   });
   main.append(form);
   if (!d) return;
   main.append(deleteButton('Delete this debt', async () => {
     await budgetApi('debts?id=eq.' + d.id, { method: 'DELETE' });
-    if (form.isConnected) debts('Deleted.');
+    if (form.isConnected) leave('Deleted.');
   }));
 }

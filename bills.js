@@ -57,7 +57,8 @@ function buildSchedule(data, today) {
 
   data.bills.forEach(b => {
     const wide = dueDates(b, addDays(today, -95), addDays(to, 31));
-    if (!wide.length) { undated.push(b.name); return; }
+    // An item without a due day belongs only to the plan.
+    if (!wide.length) return;
     const paid = paidDates(b, seen[b.id] || [], wide);
     wide.filter(d => d >= from && d <= to).forEach(day => {
       const paidOn = paid(day);
@@ -160,45 +161,47 @@ function eventRow(e, data, brief) {
     small: brief ? [fmtDay(e.day), e.added] : [a && (pay ? 'into ' : 'from ') + acctText(a), e.added, state], right: (pay ? '+' : '') + dollars(e.cents), rightCls: pay ? 'in' : '', cls: e.paidOn ? 'done' : '', go: open });
 }
 
-function billForm(b, data) {
-  budgetGo(b ? b.name : 'Add a bill', () => billsCalendar());
-  const v = b || { name: '', amount: '', frequency: 'monthly', due_day: '', anchor_date: '', account_id: '', type: 'bill', category_id: '', match_text: '' };
+// `back` is where to go afterward. A new one can start with a category and other values. Without a due day it is only an item in the plan.
+function billForm(b, data, back, category, start) {
+  const leave = back || billsCalendar;
+  budgetGo(b ? b.name : category ? 'Add an item' : 'Add a bill', () => leave());
+  const v = b || Object.assign({ name: '', amount: '', frequency: 'monthly', due_day: '', anchor_date: '', account_id: '', type: 'bill', category_id: category || '', match_text: '' }, start);
   const name = el('input', { value: v.name, maxLength: 80, required: true });
   const amount = el('input', { value: v.amount === null ? '' : v.amount, inputMode: 'decimal', maxLength: 12, required: true });
   const often = pickList(v.frequency, [['monthly', 'Every month'], ['every 2 weeks', 'Every 2 weeks'], ['yearly', 'Every year']]);
   const day = el('input', { type: 'number', inputMode: 'numeric', min: 1, max: 31, value: v.due_day || '' });
   const date = el('input', { type: 'date', value: v.anchor_date || '' });
-  const account = pickList(v.account_id, [['', 'Choose'], ...data.accounts.filter(a => !a.duplicate_of && !['brokerage', 'roth'].includes(a.type)).map(a => [a.id, acctText(a) + (a.owner ? ' (' + a.owner + ')' : '')])]);
+  const account = pickList(v.account_id, [['', 'Not set'], ...data.accounts.filter(a => !a.duplicate_of && !['brokerage', 'roth'].includes(a.type)).map(a => [a.id, acctText(a) + (a.owner ? ' (' + a.owner + ')' : '')])]);
   const type = pickList(v.type, [['bill', 'Bill'], ['debt payment', 'Debt payment']]);
   const cat = pickList(v.category_id, [['', 'No category'], ...data.cats.map(c => [c.id, c.name])]);
   const match = el('input', { value: v.match_text || '', maxLength: 80, placeholder: 'Same as the name' });
-  const dayField = el('label', {}, 'Day of the month', day), dateField = el('label', {}, 'Any date it is due', date);
+  const dayField = el('label', {}, 'Day it is due (optional)', day), dateField = el('label', {}, 'Any date it is due (optional)', date);
   const swap = () => { dayField.hidden = often.value !== 'monthly'; dateField.hidden = !dayField.hidden; };
   often.addEventListener('change', swap);
   swap();
   const err = el('p', { className: 'err', role: 'alert' });
   const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
   const form = el('form', { className: 'evform' }, el('label', {}, 'Name', name), el('label', {}, 'Amount', amount), el('label', {}, 'How often', often), dayField, dateField,
-    el('label', {}, 'Pulls from', account), el('label', {}, 'Type', type), el('label', {}, 'Category', cat),
-    el('label', {}, 'Name in Transactions', match), el('p', { className: 'filenote', textContent: 'The app uses that name to see when the bill has been paid.' }), err, save);
+    el('label', {}, 'Category', cat), el('label', {}, 'Pulls from', account),
+    field('Name in Transactions', match, 'The app uses that name to see when it has been paid.'), moreOptions(v.type !== 'bill', el('label', {}, 'Type', type)), err, save);
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
     err.textContent = '';
     const text = amount.value.replace(/[$,\s]/g, ''), monthly = often.value === 'monthly', d = Number(day.value);
     if (!name.value.trim()) { err.textContent = 'Add a name.'; return; }
     if (!/^\d{1,8}(\.\d{1,2})?$/.test(text)) { err.textContent = 'Enter an amount, like 250.'; return; }
-    if (monthly ? !(Number.isInteger(d) && d >= 1 && d <= 31) : !date.value) { err.textContent = monthly ? 'The day has to be from 1 to 31.' : 'Choose a date it is due.'; return; }
-    if (!account.value) { err.textContent = 'Choose the account it pulls from.'; return; }
-    const body = { name: name.value.trim(), amount: Number(text), frequency: often.value, due_day: monthly ? d : null, anchor_date: monthly ? null : date.value,
-      account_id: account.value, type: type.value, category_id: cat.value || null, match_text: match.value.trim() || name.value.trim() };
+    if (monthly && day.value && !(Number.isInteger(d) && d >= 1 && d <= 31)) { err.textContent = 'The day has to be from 1 to 31.'; return; }
+    if (!account.value && (monthly ? day.value : date.value)) { err.textContent = 'Choose the account it pulls from.'; return; }
+    const body = { name: name.value.trim(), amount: Number(text), frequency: often.value, due_day: monthly ? d || null : null, anchor_date: monthly ? null : date.value || null,
+      account_id: account.value || null, type: type.value, category_id: cat.value || null, match_text: match.value.trim() || name.value.trim() };
     const rows = await busy(save, 'Saving…', () => budgetApi(b ? 'bills?id=eq.' + b.id : 'bills', { method: b ? 'PATCH' : 'POST', body }));
     if (!rows || !form.isConnected) return;
-    if (rows.length) billsCalendar('Saved.'); else err.textContent = 'That did not save. Go back and open it again.';
+    if (rows.length) leave('Saved.'); else err.textContent = 'That did not save. Go back and open it again.';
   });
   main.append(form);
   if (!b) return;
-  main.append(deleteButton('Remove this bill', async () => {
+  main.append(deleteButton('Remove this', async () => {
     const rows = await budgetApi('bills?id=eq.' + b.id, { method: 'PATCH', body: { active: false } });
-    if (rows && form.isConnected) billsCalendar('Removed.');
+    if (rows && form.isConnected) leave('Removed.');
   }));
 }

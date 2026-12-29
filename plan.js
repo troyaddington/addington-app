@@ -52,18 +52,22 @@ function planHero(plan, months) {
 }
 const shortMonth = month => localDay(month).toLocaleDateString([], { month: 'long' });
 
-function incomeGroup(plan) {
+function incomeGroup(plan, info) {
   const day = d => localDay(d).toLocaleDateString([], { month: 'short', day: 'numeric' });
   const rows = plan.pay.flatMap(x => [
-    row({ title: x.p.who + '\'s paychecks', small: [x.days.length ? x.days.map(day).join(', ') : x.p.anchor_date ? 'No payday this month' : 'No payday set'], right: whole(x.regular), go: () => paychecks(budgetHome) }),
-    ...(x.days.length ? x.extras.map(s => row({ title: 'Extra on ' + x.p.who + '\'s last check', small: [[day(x.days[x.days.length - 1]), (byId(plan.cats, s.category_id) || {}).name && 'set aside for ' + byId(plan.cats, s.category_id).name].filter(Boolean).join(', ')], right: whole(s.amount), go: () => paychecks(budgetHome) })) : [])]);
-  rows.push(row({ title: 'Other money', small: [plan.other ? 'Just this month' : 'Tap to add side income or a refund'], right: plan.other ? whole(plan.other) : '', chev: !plan.other, go: () => otherMoney(plan) }));
+    ...(x.days.length ? [] : [row({ title: x.p.who + '\'s paychecks', small: [x.p.anchor_date ? 'No payday this month' : 'No payday set'], right: '$0', go: away(() => paycheckForm(x.p, info.bills, backHome)) })]),
+    ...x.days.map((d, i) => {
+      const last = i === x.days.length - 1;
+      return row({ title: x.p.who + '\'s paycheck', small: [day(d), ...(last ? x.extras.map(s => 'Includes ' + money(s.amount) + ((byId(plan.cats, s.category_id) || {}).name ? ' for ' + byId(plan.cats, s.category_id).name : ' extra')) : [])],
+        right: money(x.regular / x.days.length + (last ? x.extra : 0)), go: away(() => paycheckForm(x.p, info.bills, backHome)) });
+    })]);
+  rows.push(row({ title: 'Other money', small: [plan.other ? 'Just this month' : 'Tap to add side income or a refund'], right: plan.other ? whole(plan.other) : '', chev: !plan.other, go: away(() => otherMoney(plan)) }), row({ title: 'Add a paycheck', chev: true, go: away(() => paycheckForm(null, info.bills, backHome)) }));
   return planGroup('Money coming in', whole(plan.income), rows);
 }
 const planGroup = (title, total, rows) => el('section', { className: 'group' }, el('div', { className: 'head' }, el('h2', { textContent: title }), el('span', { className: 'num sum', textContent: total })), listOf(rows));
 
 // The Planned / Spent / Left switch and the groups under it.
-function planGroups(plan, used, open) {
+function planGroups(plan, used, open, info) {
   const box = el('div', {});
   const over = n => whole(Math.abs(n)) + ' over';
   const amount = (p, s) => planView === 'planned' ? (p === null ? 'No plan' : whole(p)) : planView === 'spent' ? whole(s) : p === null ? (s ? over(s) : 'No plan') : s - p >= 1 ? over(p - s) : whole(Math.max(0, p - s));
@@ -74,19 +78,23 @@ function planGroups(plan, used, open) {
   });
   const line = c => {
     const p = plan.planned(c), s = used(c.id), bad = s - (p || 0) >= 1;
-    const b = el('button', { className: 'row plan', type: 'button' }, el('span', { className: 'txt num' },
+    const b = el('button', { className: 'plan', type: 'button', ariaLabel: 'Open ' + c.name }, el('span', { className: 'txt num' },
       el('span', { className: 'catline' }, el('b', { textContent: c.name }), el('b', { className: bad && planView === 'left' ? 'overtext' : '', textContent: amount(p, s) })), bar(s, p || s, bad)));
-    b.addEventListener('click', () => open(c));
-    return b;
+    b.addEventListener('click', away(() => open(c)));
+    return el('div', { className: 'cat' }, b, itemLines(c, p, info));
   };
   const draw = () => {
     tabs.forEach(([id, b]) => b.setAttribute('aria-pressed', String(id === planView)));
     const nodes = sections(plan.home).map(g => planGroup(g.name, amount(sumOf(g.cats, plan.planned), sumOf(g.cats, c => used(c.id))), g.cats.map(line)));
-    if (used(null)) nodes.push(planGroup('Other charges', whole(used(null)), [row({ title: 'No category', small: ['Tap to sort these'], right: whole(used(null)), go: () => open({ id: null, name: 'No category', monthly_target: null }) })]));
+    if (used(null)) nodes.push(planGroup('Other charges', whole(used(null)), [el('div', { className: 'cat' }, row({ title: 'No category', small: ['Tap to sort these'], right: whole(used(null)), go: away(() => open({ id: null, name: 'No category', monthly_target: null })) }), itemLines({ id: null, name: '' }, null, info))]));
     box.replaceChildren(...nodes);
   };
   draw();
-  return [el('div', { className: 'switch', role: 'group', ariaLabel: 'Show' }, ...tabs.map(t => t[1])), box];
+  const newCategory = away(() => categoryForm(null, plan.cats, backHome));
+  const toggle = linkBtn('', () => { showItems = !showItems; try { localStorage.setItem('budgetItems', showItems ? 'on' : 'off'); } catch (e) {} label(); });
+  const label = () => { toggle.textContent = showItems ? 'Hide items' : 'Show items'; document.body.classList.toggle('noitems', !showItems); };
+  label();
+  return [el('div', { className: 'switch', role: 'group', ariaLabel: 'Show' }, ...tabs.map(t => t[1])), el('div', { className: 'toggle' }, linkBtn('+ Add a category', newCategory), toggle), box, button('soft', 'Add a category', newCategory)];
 }
 
 const KINDS = [['need', 'Needs', 'A need'], ['want', 'Wants', 'A want'], ['save', 'Savings & debt', 'Savings or debt']];
@@ -105,7 +113,7 @@ function monthSoFar(plan, used, current) {
 
 // Every category's amount on one screen, counting down to zero while you type.
 function planMonth(month, focus) {
-  return budgetScreen('Plan ' + shortMonth(month), budgetHome, '', () => loadPlan(month), plan => {
+  return budgetScreen('Plan ' + shortMonth(month), budgetHome, '', async () => { const [plan, info] = await Promise.all([loadPlan(month), loadItems(month)]); return Object.assign(plan, { info }); }, plan => {
     const fields = plan.home.map(c => ({ c, was: plan.planned(c), input: el('input', { value: plan.planned(c) === null ? '' : plan.planned(c), inputMode: 'decimal', maxLength: 12, placeholder: '0', ariaLabel: c.name }) }));
     const top = el('div', { className: 'countdown', role: 'status' }), err = el('p', { className: 'err', role: 'alert' });
     const count = () => {
@@ -115,9 +123,9 @@ function planMonth(month, focus) {
       top.classList.toggle('done', isZero(left));
     };
     const line = f => {
-      const { c } = f, usual = c.monthly_target === null ? null : Number(c.monthly_target), extra = plan.pay.flatMap(x => x.days.length ? x.extras.filter(s => s.category_id === c.id).map(s => whole(s.amount) + ' comes from ' + x.p.who + '\'s last check') : []);
+      const { c } = f, usual = c.monthly_target === null ? null : Number(c.monthly_target), list = setItems(c, plan.info), extra = plan.pay.flatMap(x => x.days.length ? x.extras.filter(s => s.category_id === c.id).map(s => whole(s.amount) + ' comes from ' + x.p.who + '\'s last check') : []);
       f.input.addEventListener('input', count);
-      return el('label', { className: 'row' }, el('span', { className: 'txt' }, el('b', { textContent: c.name }), ...[plan.own(c.id) && 'Usually ' + (usual === null ? 'no plan' : whole(usual)), ...extra].filter(Boolean).map(t => el('small', { textContent: t }))), f.input);
+      return el('label', { className: 'row' }, el('span', { className: 'txt' }, el('b', { textContent: c.name }), ...[plan.own(c.id) && 'Usually ' + (usual === null ? 'no plan' : whole(usual)), list.length && (list.length === 1 ? 'Its bill is ' : list.length + ' items add up to ') + money(sumOf(list, i => i.price)), ...extra].filter(Boolean).map(t => el('small', { textContent: t }))), f.input);
     };
     const saver = (cls, text, every) => {
       const b = button(cls, text, () => {
@@ -144,7 +152,7 @@ function planMonth(month, focus) {
 }
 
 function otherMoney(plan) {
-  budgetGo('Other money', budgetHome);
+  budgetGo('Other money', () => backHome());
   const amount = el('input', { value: plan.other || '', inputMode: 'decimal', maxLength: 12, placeholder: '0' });
   const err = el('p', { className: 'err', role: 'alert' }), save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
   const form = el('form', { className: 'evform' }, field('Extra money coming in during ' + monthName(plan.month), amount, 'Counts in this month\'s plan only. Paychecks are already included.'), err, save);
@@ -155,7 +163,7 @@ function otherMoney(plan) {
     if (text && !isDollars(text)) { err.textContent = 'Enter an amount, like 250.'; return; }
     await busy(save, 'Saving…', async () => {
       await budgetApi('rpc/save_plan', { method: 'POST', body: { p_month: plan.month, p_plans: [{ category_id: null, amount: Number(text) || null }], p_every: false } });
-      if (form.isConnected) budgetHome('Saved.');
+      if (form.isConnected) backHome('Saved.');
     });
   });
   main.append(form);

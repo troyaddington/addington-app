@@ -13,12 +13,14 @@ async function loadItems(month) {
   return { month, bills, debtList, charges };
 }
 
-// The set prices in one category. Yearly and every-2-weeks prices are averaged over the year.
+// The set prices in one category. A yearly price counts one month of it. An every-2-weeks price counts each payment due in the month.
 function setItems(c, info) {
   const { bills: data, debtList, month } = info, out = [];
   const inMonth = o => dueDates(o, month, monthEnd(month));
+  // Without a due date there is no telling which months have a third payment, so it counts two.
+  const times = (often, due) => often === 'yearly' ? 1 / 12 : often === 'every 2 weeks' ? due.length || 2 : 1;
   const add = (kind, thing, name, words, price, often, due) => out.push({ kind, thing, name, words: cleanText(words), hint: cleanText((name.match(/\(([^)]*)\)/) || [])[1]), often, due, paid: 0, charges: 0,
-    price: price === null ? null : cents(price * (often === 'yearly' ? 1 / 12 : often === 'every 2 weeks' ? 26 / 12 : 1)) / 100, full: price });
+    price: price === null ? null : cents(price * times(often, due)) / 100, full: price });
   data.bills.filter(b => b.category_id === c.id).forEach(b => add('bill', b, b.name, b.match_text || b.name, b.amount, b.frequency, inMonth(b)));
   if (c.is_business || /subscri/i.test(c.name)) data.subs.filter(s => s.status === 'keep' && !!s.is_business === !!c.is_business)
     .forEach(s => add('sub', s, s.name, (s.match_text || s.name).replace(/\([^)]*\)/g, ''), s.price, s.frequency, s.renewal_date ? inMonth({ frequency: s.frequency, anchor_date: s.renewal_date }) : []));
@@ -48,9 +50,9 @@ function itemize(c, info) {
 }
 
 const itemNote = i => {
-  const every = i.often === 'yearly' ? money(i.full) + ' a year, one month of it' : i.often === 'every 2 weeks' ? money(i.full) + ' every 2 weeks, averaged' : '';
+  const every = i.full === null ? '' : i.often === 'yearly' ? money(i.full) + ' a year, one month of it' : i.often === 'every 2 weeks' ? (i.due.length || 2) + ' payments of ' + money(i.full) : '';
   const day = d => localDay(d).toLocaleDateString([], { month: 'short', day: 'numeric' });
-  const paid = i.charges ? (i.price !== null && cents(i.paid) === cents(i.price) ? 'Paid' : 'Paid ' + money(i.paid)) : i.due.length ? 'Due ' + i.due.map(day).join(' and ') : '';
+  const paid = i.charges ? (i.price !== null && cents(i.paid) === cents(i.price) ? 'Paid' : 'Paid ' + money(i.paid)) : i.due.length ? 'Due ' + i.due.map(day).join(', ').replace(/, ([^,]*)$/, ' and $1') : '';
   return [every, paid].filter(Boolean).join(' · ');
 };
 const itemPrice = i => i.price === null ? 'No price' : money(i.price);
@@ -97,8 +99,10 @@ function itemGroups(c, plan, info, back) {
   const list = itemize(c, info), gap = itemGap(list, plan), data = info.bills;
   const rows = list.items.map(i => row({ title: i.name, small: [itemNote(i)], right: itemPrice(i), chev: true, go: () => openItem(i, data, back) }));
   if (gap) rows.push(row({ title: gap.text, right: gap.amount, rightCls: gap.over ? 'overtext' : '' }));
-  const match = gap && !c.is_business ? button('soft', 'Plan ' + money(list.total) + ' every month', () => busy(match, 'Saving…', async () => {
-    await budgetApi('rpc/save_plan', { method: 'POST', body: { p_month: info.month, p_plans: [{ category_id: c.id, amount: list.total.toFixed(2) }], p_every: true } });
+  // Some months have a third payment, so a total with one of those fits only this month.
+  const every = !list.items.some(i => i.often === 'every 2 weeks');
+  const match = gap && !c.is_business ? button('soft', 'Plan ' + money(list.total) + (every ? ' every month' : ' for ' + monthName(info.month)), () => busy(match, 'Saving…', async () => {
+    await budgetApi('rpc/save_plan', { method: 'POST', body: { p_month: info.month, p_plans: [{ category_id: c.id, amount: list.total.toFixed(2) }], p_every: every } });
     if (match.isConnected) back('The plan now matches the items.');
   })) : '';
   return [group('Items', rows, linkBtn('Add', () => addItem(c, data, back)), list.items.length ? money(list.total) + ' in set prices. Tap one to change it.' : 'Nothing with a set price here yet.'), match,

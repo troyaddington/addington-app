@@ -354,10 +354,91 @@ ${question}` }];
   throw new Fail('no_answer', 502);
 }
 
+// ---- Write a rule ----
+
+// The same comparison the database's clean_text() makes.
+const cleanText = (s: unknown) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const RULE_LIMIT = 5;
+
+async function writeRule(claude: Claude, db: Db, today: string, given: unknown) {
+  const wish = typeof given === 'string' ? given.trim() : '';
+  if (!wish || wish.length > 500) throw new Fail('bad_request');
+  const since = `${Number(today.slice(0, 4)) - 1}${today.slice(4, 7)}-01`;
+  // Only money out. Transfers and money coming in can name the family's accounts or an employer, so rules for those are written by hand.
+  const [cats, allRules, groups, bills, ...pages] = await Promise.all([
+    db('budget_categories?select=id,name,is_business&order=sort_order,name'), db('merchant_rules?select=*&order=id'), db('dated_groups?select=name,pattern'),
+    db('bills?select=name,amount,frequency,category_id&active=is.true&order=name'),
+    ...[0, 1, 2].map((n) => db(`transactions?select=date,amount,merchant,raw_merchant,category_id,is_venmo,accounts!inner(duplicate_of)&accounts.duplicate_of=is.null&amount=gt.0&is_transfer=is.false&is_venmo=is.false&date=gte.${since}&order=date.desc,id&limit=1000&offset=${n * 1000}`)),
+  ]);
+  const catName = (id: string | null) => cats.find((c: Json) => c.id === id)?.name ?? null;
+  const rules = allRules.filter((r: Json) => !r.is_transfer && !r.is_venmo && !PERSON_PAYMENT.test(r.pattern + ' ' + r.display_name));
+  const charges = pages.flat().filter((t: Json) => !betweenPeople(t));
+
+  // Every store is listed briefly. Those that share a word with the request also come with their single charges.
+  const words = cleanText(wish).split(' ').filter((w) => w.length >= 3 && !/^(the|and|any|anything|every|everything|from|for|that|this|than|with|amount|above|below|over|under|more|less|paid|pay|cost|charge|charges|should|always|rule|count|put|are|not|our)$/.test(w));
+  const stores = new Map<string, Json[]>();
+  for (const t of charges) {
+    const name = noNumbers(t.merchant || t.raw_merchant);
+    stores.set(name, [...(stores.get(name) ?? []), t]);
+  }
+  const close = (name: string, list: Json[]) => { const text = cleanText(name + ' ' + list.map((t) => t.raw_merchant).join(' ')); return words.some((w) => (' ' + text).includes(' ' + w)); };
+  const all = [...stores].sort((a, b) => b[1].length - a[1].length);
+  const data = {
+    today, categories: cats.map((c: Json, i: number) => ({ key: 'c' + (i + 1), name: c.name, ...(c.is_business ? { business: true } : {}) })),
+    rules: rules.map((r: Json, i: number) => ({ key: 'r' + (i + 1), wording: noNumbers(r.pattern), exactly: r.amount, under: r.amount_under, over: r.amount_over, shown_as: r.display_name, category: catName(r.category_id), counts_as: r.flag ?? 'Normal' })),
+    companies_sorted_by_date_and_amount: groups.map((g: Json) => ({ name: g.name, wording: g.pattern })),
+    bills: bills.map((b: Json) => ({ name: b.name, planned_amount: cents(b.amount), frequency: b.frequency, category: catName(b.category_id) })),
+    stores: all.slice(0, 400).map(([name, list]) => ({ name, wording: noNumbers(list[0].raw_merchant), charges: list.length, category: catName(list[0].category_id) })),
+    charges_that_may_be_meant: all.filter(([name, list]) => close(name, list)).slice(0, 12).map(([name, list]) => ({ name,
+      charges: list.slice(0, 25).map((t) => ({ date: t.date, amount: cents(t.amount), wording: noNumbers(t.raw_merchant), category: catName(t.category_id) })) })),
+  };
+  const str = { type: 'string' };
+  const keys = (letter: string, list: Json[]) => ['none', ...list.map((_, i) => letter + (i + 1))];
+  const out = await structured(claude, HOUSE_RULES, `The family wants to add or change a rule that names and sorts their charges. Turn their request into rules. They check each one before it is saved.
+
+How a rule works:
+- It matches when the bank's wording for a charge contains the rule's "wording". Capital letters and punctuation don't matter, but the words must be next to each other and in the same order.
+- It can be limited to charges of exactly, under, or over an amount. "Under" and "over" leave out the amount itself.
+- One rule sorts each charge: an exact amount wins, then the longest wording, then a rule with "under" or "over", then a rule for any amount.
+- It gives a whole charge one name and one category. It can't divide one charge, look at the day, add up a month, or set a budget amount.
+- Companies sorted by date and amount have their own rules, so for those only a rule for an exact amount works.
+
+Here is their budget data. Charges are money out, newest first:
+${JSON.stringify(data)}
+
+Their request:
+${JSON.stringify(wish)}
+
+How to write the rules:
+- Work out what they mean from the real charges. If something "above" a usual bill turns up as separate, smaller charges, write a rule for charges under the usual amount, and leave the usual bill's own rule alone.
+- Take amounts from the real charges, not from a bill's planned amount, unless there are no charges yet.
+- Copy the wording from the charges, leaving out numbers and codes that change. Make it long enough not to catch other stores or fees. To sort some of the charges an existing rule covers, use exactly that rule's wording.
+- To change what an existing rule does, give its key in "changes_rule". Otherwise use "none". Never write a rule that repeats one they have.
+- If a bill in the list is the thing they name, use the bill's name and category. Otherwise choose the best category, or "none" to leave it to the bank's type.
+- "counts_as" is "Normal" unless they say someone else paid or pays them back.
+- Write the fewest rules that do it, at most ${RULE_LIMIT}. If a rule can't do what they ask, or you can't tell which store they mean, write none.
+
+"why" is one short sentence saying what the rule does. "note" is 1 to 3 short sentences on anything they should check, such as past charges that may not belong, or on why there is no rule. Leave it empty if there is nothing to say.`, {
+    type: 'object', additionalProperties: false, required: ['rules', 'note'],
+    properties: { note: str, rules: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['changes_rule', 'wording', 'limit', 'amount', 'shown_as', 'category', 'counts_as', 'why'],
+      properties: { changes_rule: { type: 'string', enum: keys('r', rules) }, wording: str, limit: { type: 'string', enum: ['any amount', 'exactly', 'under', 'over'] }, amount: { type: ['number', 'null'] },
+        shown_as: str, category: { type: 'string', enum: keys('c', cats) }, counts_as: { type: 'string', enum: ['Normal', 'Reimbursed', 'Not my money'] }, why: str } } } },
+  });
+  const written = out.rules.flatMap((r: Json) => {
+    const old = rules[Number(r.changes_rule.slice(1)) - 1], amount = r.amount === null ? 0 : cents(r.amount), limited = r.limit !== 'any amount';
+    // Numbers were taken out of the wording before Claude saw it, so an unchanged one is put back as it was.
+    const pattern = old && cleanText(r.wording) === cleanText(noNumbers(old.pattern)) ? old.pattern : clip(r.wording, 80);
+    if (cleanText(pattern).length < 3 || (limited && !(amount > 0 && amount < 1e8))) return [];
+    return [{ id: old?.id ?? null, pattern, amount: r.limit === 'exactly' ? amount : null, amount_under: r.limit === 'under' ? amount : null, amount_over: r.limit === 'over' ? amount : null,
+      display_name: clip(r.shown_as, 80), category_id: cats[Number(r.category.slice(1)) - 1]?.id ?? null, flag: r.counts_as === 'Normal' ? null : r.counts_as, why: clip(r.why, 300) }];
+  }).slice(0, RULE_LIMIT);
+  return { rules: written, note: clip(out.note, 600) };
+}
+
 async function handle(req: Request): Promise<Json> {
   const body = await req.json().catch(() => ({}));
   const { userId, db } = await signedInMember(req);
-  if (!['balance', 'research', 'ask'].includes(body.action)) throw new Fail('bad_request');
+  if (!['balance', 'research', 'ask', 'rule'].includes(body.action)) throw new Fail('bad_request');
   const today = todayFrom(body.today);
   if (!env('ANTHROPIC_API_KEY')) throw new Fail('not_set_up', 503);
   const use = await asServer('rpc/start_helper_use', 'POST', { p_user: userId, p_action: body.action, p_cap: DAILY_CAP });
@@ -366,6 +447,7 @@ async function handle(req: Request): Promise<Json> {
   try {
     if (body.action === 'balance') return await balance(claude, db, today, body.upcoming);
     if (body.action === 'research') return await research(claude, db, body.id);
+    if (body.action === 'rule') return await writeRule(claude, db, today, body.wish);
     return await ask(claude, db, today, body.upcoming, body.question);
   } finally {
     // A failed request can still cost money, so the cost is saved either way.

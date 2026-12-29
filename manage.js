@@ -16,10 +16,16 @@ function moreMenu() {
 const cleanText = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const hasWords = (raw, pattern) => !!cleanText(pattern) && (' ' + cleanText(raw)).includes(' ' + cleanText(pattern));
 const sameCents = (a, b) => cents(a) === cents(b);
-function ruleFor(t, rules) {
-  return rules.filter(r => hasWords(t.raw_merchant, r.pattern) && (r.amount === null || sameCents(r.amount, Math.abs(t.amount))))
-    .sort((a, b) => (b.amount !== null) - (a.amount !== null) || cleanText(b.pattern).length - cleanText(a.pattern).length || (a.id < b.id ? -1 : 1))[0];
+const inRange = r => r.amount_under !== null || r.amount_over !== null;
+function ruleFits(t, r) {
+  const n = cents(Math.abs(t.amount));
+  return hasWords(t.raw_merchant, r.pattern) && (r.amount === null || cents(r.amount) === n) && (r.amount_under === null || n < cents(r.amount_under)) && (r.amount_over === null || n > cents(r.amount_over));
 }
+function ruleFor(t, rules) {
+  return rules.filter(r => ruleFits(t, r))
+    .sort((a, b) => (b.amount !== null) - (a.amount !== null) || cleanText(b.pattern).length - cleanText(a.pattern).length || inRange(b) - inRange(a) || (a.id < b.id ? -1 : 1))[0];
+}
+const ruleWhen = r => 'Has “' + r.pattern + '”' + (r.amount !== null ? ' for exactly ' + money(r.amount) : r.amount_under !== null ? ' for less than ' + money(r.amount_under) : r.amount_over !== null ? ' for more than ' + money(r.amount_over) : '');
 function groupFor(t, groups, rules) {
   if (t.amount <= 0 || t.is_transfer || rules.some(r => r.amount !== null && sameCents(r.amount, t.amount) && hasWords(t.raw_merchant, r.pattern))) return undefined;
   return groups.filter(g => hasWords(t.raw_merchant, g.pattern) || cleanText(t.bank_merchant) === cleanText(g.name)).sort((a, b) => b.pattern.length - a.pattern.length)[0];
@@ -34,7 +40,7 @@ function patternFor(t) {
 
 const TREAT = [['normal', 'Count it as usual'], ['transfer', 'Moved between our own accounts'], ['venmo', 'Venmo (keep out of totals)'], ['Reimbursed', 'Reimbursed'], ['Not my money', 'Not my money']];
 const treatOf = r => r.is_transfer ? 'transfer' : r.flag && r.flag !== 'Normal' ? r.flag : r.is_venmo ? 'venmo' : 'normal';
-const RULES = { search: '', scroll: 0 };
+const RULES = { search: '', scroll: 0, wish: '' };
 
 async function loadRules() {
   const [rules, groups, cats] = await Promise.all([budgetApi('merchant_rules?select=*'), budgetApi('dated_groups?select=*,dated_rules(*)&order=name'), budgetApi('budget_categories?select=*&order=sort_order,name')]);
@@ -61,7 +67,7 @@ function rulesHome(notice, again) {
     const line = r => {
       const c = byId(cats, r.category_id), treat = treatOf(r);
       const result = treat === 'normal' ? (c ? c.name : 'Bank\'s own category') : treat === 'transfer' ? 'Transfer' : treat === 'venmo' ? 'Venmo' + (c ? ' · ' + c.name : '') : treat;
-      return row({ title: nameOf(r), small: [result, 'Has “' + r.pattern + '”' + (r.amount === null ? '' : ' for exactly ' + money(r.amount))], pill: r.alert, icon: treat !== 'normal' ? 'swap' : catIcon(c || { name: '' }), chev: true,
+      return row({ title: nameOf(r), small: [result, ruleWhen(r)], pill: r.alert, icon: treat !== 'normal' ? 'swap' : catIcon(c || { name: '' }), chev: true,
         go: () => { RULES.scroll = window.scrollY; ruleForm(r, cats, saved => rulesHome(saved, true)); } });
     };
     const draw = () => {
@@ -73,7 +79,7 @@ function rulesHome(notice, again) {
     draw();
     if (again) setTimeout(() => { if (box.isConnected) window.scrollTo(0, RULES.scroll); });
     return [el('p', { className: 'hint', textContent: 'Rules name and sort charges for you. Anything you fixed by hand stays the way you left it.' }),
-      button('', 'Add a rule', () => ruleForm(null, cats, rulesHome)),
+      ruleWish(rules, cats), button('soft', 'Fill in a rule yourself', () => ruleForm(null, cats, rulesHome)),
       group('Same name, different things', groups.map(g => row({ title: g.name, icon: 'tag', chev: true, go: () => ruleGroup(g.id), small: [g.dated_rules.length + (g.dated_rules.length === 1 ? ' rule' : ' rules') + ', told apart by amount and date'] })),
         linkBtn('Add', () => ruleGroupForm(null, cats)), groups.length ? '' : 'For a company that bills many things under one name.'),
       group('When no rule matches', [row({ title: 'Bank types', icon: 'bank', chev: true, small: ['Where new stores go the first time'], go: () => bankTypes() })]),
@@ -81,57 +87,117 @@ function rulesHome(notice, again) {
   }, 'more');
 }
 
-// `r` is a saved rule, a starting point without an id, or null for a blank one.
-function ruleForm(r, cats, back) {
-  const saved = !!(r && r.id);
+// Say it in plain words, and Claude fills in the rule. It is only saved from the form, like any other.
+function ruleWish(rules, cats) {
+  const wish = el('textarea', { value: RULES.wish, maxLength: 500, required: true, placeholder: 'Anything from the school under the tuition amount is hot lunch' });
+  const err = el('p', { className: 'err', role: 'alert' }), note = el('div', {});
+  const send = el('button', { className: 'btn', type: 'submit', textContent: 'Write the rule' });
+  wish.addEventListener('input', () => { RULES.wish = wish.value; });
+  const form = el('form', { className: 'evform hubsec' }, field('Tell Claude the rule you want', wish, 'You check it before it is saved. Store names, dates, amounts, bills and rules are sent to Anthropic. Account numbers, transfers and payments between people are not.'), err, send, note);
+  form.addEventListener('submit', ev => {
+    ev.preventDefault();
+    if (!wish.value.trim() || send.disabled) return;
+    wish.blur();
+    note.replaceChildren();
+    helperRun(send, err, async () => {
+      const out = await helperApi('rule', { wish: wish.value.trim() });
+      if (!form.isConnected) return;
+      // A changed rule keeps everything Claude doesn't set, such as its warning.
+      const list = out.rules.map(r => ({ why: r.why, start: Object.assign({}, r.id && byId(rules, r.id), r, { was: r.id && byId(rules, r.id).pattern }) }));
+      if (!list.length) note.replaceChildren(el('div', { className: 'rec' }, el('p', { textContent: out.note || 'Claude could not turn that into a rule. Try naming the store.' })));
+      else if (list.length === 1) ruleForm(list[0].start, cats, saved => { if (saved) RULES.wish = ''; rulesHome(saved); }, [list[0].why, out.note]);
+      else writtenRules(list, out.note, cats);
+    });
+  });
+  return form;
+}
+
+// Several rules from one request, each checked and saved on its own.
+function writtenRules(list, text, cats, notice) {
+  budgetGo('Check the rules', () => { if (list.some(w => w.saved)) RULES.wish = ''; rulesHome(); });
+  main.append(savedNote(notice), ...(text ? [el('div', { className: 'rec' }, el('p', { textContent: text }))] : []),
+    group('From Claude', list.map(w => row({ title: w.start.display_name || w.start.pattern, small: [ruleWhen(w.start), w.why], pill: w.saved ? 'Saved' : '', pillCls: 'pill-upcoming', icon: 'rules', chev: !w.saved,
+      go: w.saved ? null : () => ruleForm(w.start, cats, saved => { if (saved) w.saved = true; writtenRules(list, text, cats, saved); }, [w.why]) })), '', 'Tap each one to check and save it.'));
+}
+
+// After a rule names charges, an item in the plan with that same name should follow them, even if it was set to follow something else.
+async function followRule(name, pattern) {
+  if (!cleanText(name)) return '';
+  try {
+    const bills = (await budgetApi('bills?select=id,name,match_text&active=is.true')).filter(b => cleanText(b.name) === cleanText(name) && cleanText(b.match_text) !== cleanText(name) && !hasWords(pattern, b.match_text));
+    for (const b of bills) await budgetApi('bills?id=eq.' + b.id, { method: 'PATCH', body: { match_text: name } });
+    return bills.length ? ' Your ' + bills[0].name + ' item now follows these charges.' : '';
+  } catch (e) {
+    if (e.message === 'auth') throw e;
+    return '';
+  }
+}
+
+// `r` is a saved rule, a starting point without an id, or null for a blank one. `said` is what Claude said about it.
+function ruleForm(r, cats, back, said) {
+  const saved = !!(r && r.id), before = saved && (r.was || r.pattern);
   budgetGo(saved ? 'Edit rule' : 'New rule', () => back());
-  const v = Object.assign({ pattern: '', amount: null, display_name: '', category_id: '', flag: null, is_transfer: false, is_venmo: false, is_fee: false, alert: '' }, r || {});
+  const v = Object.assign({ pattern: '', amount: null, amount_under: null, amount_over: null, display_name: '', category_id: '', flag: null, is_transfer: false, is_venmo: false, is_fee: false, alert: '' }, r || {});
   const pattern = el('input', { value: v.pattern, maxLength: 80, required: true, autocapitalize: 'none' });
-  const amount = el('input', { value: v.amount === null ? '' : v.amount, inputMode: 'decimal', maxLength: 12, placeholder: 'Any amount' });
+  const which = pickList(v.amount !== null ? 'amount' : v.amount_under !== null ? 'amount_under' : v.amount_over !== null ? 'amount_over' : '', [['', 'Any amount'], ['amount', 'Exactly this amount'], ['amount_under', 'Less than this amount'], ['amount_over', 'More than this amount']]);
+  const amount = el('input', { value: v.amount ?? v.amount_under ?? v.amount_over ?? '', inputMode: 'decimal', maxLength: 12, placeholder: '0.00' });
+  const amountField = field('Amount', amount);
   const name = el('input', { value: v.display_name || '', maxLength: 80, placeholder: 'The bank\'s name for it' });
   const treat = pickList(treatOf(v), TREAT);
   const cat = pickList(v.category_id, [['', 'Use the bank\'s own category'], ...cats.map(c => [c.id, c.name])]);
   const alert = el('input', { value: v.alert || '', maxLength: 80, placeholder: 'No warning' });
   const fee = el('input', { type: 'checkbox', checked: v.is_fee });
   const catField = field('Category', cat);
-  const swap = () => { catField.hidden = treat.value === 'transfer'; };
-  treat.addEventListener('change', swap);
+  const swap = () => { catField.hidden = treat.value === 'transfer'; amountField.hidden = !which.value; };
+  [treat, which].forEach(i => i.addEventListener('change', swap));
   swap();
   const preview = el('div', {});
   const err = el('p', { className: 'err', role: 'alert' });
   const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save rule' });
-  const form = el('form', { className: 'evform' }, field('When the bank\'s wording has', pattern, 'Capital letters and punctuation don\'t matter.'), field('Only for this exact amount', amount), preview,
+  const words = (said || []).filter(Boolean);
+  const form = el('form', { className: 'evform' }, ...(words.length ? [el('div', { className: 'rec', style: 'margin:0' }, el('b', { textContent: 'Claude filled this in. Check it, then tap Save rule.' }), ...words.map(t => el('p', { textContent: t })))] : []),
+    field('When the bank\'s wording has', pattern, 'Capital letters and punctuation don\'t matter.'), field('For charges of', which), amountField, preview,
     field('Show it as', name), catField, field('How to count it', treat),
     moreOptions(v.alert || v.is_fee, field('Always flag it with this warning', alert), el('label', { className: 'check' }, fee, 'This is a fee')), err, save);
 
   // Shows what the rule would catch, so a word that is too common is easy to spot.
-  let turn = 0, wait;
+  let turn = 0, wait, others;
   const look = async () => {
-    const mine = ++turn, words = cleanText(pattern.value), sum = dollarText(amount);
-    if (words.length < 3 || (sum && !isDollars(sum))) { preview.replaceChildren(); return; }
+    const mine = ++turn, words = cleanText(pattern.value), sum = dollarText(amount), kind = which.value;
+    if (words.length < 3 || (kind && !isDollars(sum))) { preview.replaceChildren(); return; }
+    const limit = { amount: '&amount=in.(' + sum + ',-' + sum + ')', amount_under: '&and=(amount.lt.' + sum + ',amount.gt.-' + sum + ')', amount_over: '&or=(amount.gt.' + sum + ',amount.lt.-' + sum + ')' }[kind] || '';
     try {
-      const found = await budgetApi('transactions?select=date,amount,merchant,raw_merchant,accounts!inner(duplicate_of)&accounts.duplicate_of=is.null&raw_merchant=ilike.' + encodeURIComponent('*' + words.split(' ').join('*') + '*') + (sum ? '&amount=in.(' + sum + ',-' + sum + ')' : '') + '&order=date.desc&limit=1000');
+      const [found, all] = await Promise.all([budgetApi('transactions?select=date,amount,merchant,bank_merchant,raw_merchant,is_transfer,edited,accounts!inner(duplicate_of)&accounts.duplicate_of=is.null&raw_merchant=ilike.' + encodeURIComponent('*' + words.split(' ').join('*') + '*') + limit + '&order=date.desc&limit=1000'), others || loadRules()]);
+      others = all;
       if (mine !== turn || !preview.isConnected) return;
-      const hits = found.filter(t => hasWords(t.raw_merchant, words));
-      preview.replaceChildren(el('div', { className: 'rec', style: 'margin:0' }, el('b', { textContent: hits.length ? 'Matches ' + hits.length + (hits.length === 1 ? ' charge' : ' charges') + ' so far' : 'Nothing matches yet' }),
-        ...hits.slice(0, 3).map(t => el('p', { textContent: fmtDate(t.date) + ' · ' + txAmount(t) + ' · ' + t.raw_merchant }))));
+      const draft = { id: '', pattern: words, amount: null, amount_under: null, amount_over: null };
+      if (kind) draft[kind] = Number(sum);
+      const rules = [...all.rules.filter(x => !saved || x.id !== r.id), draft], hits = found.filter(t => ruleFits(t, draft));
+      const mineToSort = hits.filter(t => !groupFor(t, all.groups, rules) && ruleFor(t, rules) === draft), free = mineToSort.filter(t => !t.edited), hand = mineToSort.length - free.length, taken = hits.length - mineToSort.length;
+      const count = n => n + (n === 1 ? ' charge' : ' charges');
+      preview.replaceChildren(el('div', { className: 'rec', style: 'margin:0' }, el('b', { textContent: hits.length ? 'Covers ' + count(free.length) + ' so far' : 'Nothing matches yet' }),
+        ...free.slice(0, 5).map(t => el('p', { textContent: fmtDate(t.date) + ' · ' + txAmount(t) + ' · ' + t.raw_merchant + (t.merchant ? ' (now ' + t.merchant + ')' : '') })),
+        ...(free.length > 5 ? [el('p', { textContent: 'And ' + (free.length - 5) + ' more.' })] : []),
+        ...(taken ? [el('p', { textContent: count(taken) + ' with this wording ' + (taken === 1 ? 'belongs' : 'belong') + ' to a more specific rule.' })] : []),
+        ...(hand ? [el('p', { textContent: count(hand) + ' fixed by hand will stay the same.' })] : [])));
     } catch (e) { if (mine === turn) preview.replaceChildren(); }
   };
-  [pattern, amount].forEach(i => i.addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(look, 400); }));
+  [pattern, amount, which].forEach(i => i.addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(look, 400); }));
 
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
     err.textContent = '';
     const sum = dollarText(amount);
     if (cleanText(pattern.value).length < 3) { err.textContent = 'Use at least 3 letters or numbers from the bank\'s wording.'; return; }
-    if (sum && !isDollars(sum)) { err.textContent = 'Enter an amount like 9.99, or leave it empty.'; return; }
+    if (which.value && (!isDollars(sum) || !Number(sum))) { err.textContent = 'Enter an amount like 9.99, or choose “Any amount”.'; return; }
+    const only = k => which.value === k ? Number(sum) : null;
     const kind = treat.value;
-    const body = { pattern: pattern.value.trim(), amount: sum ? Number(sum) : null, display_name: name.value.trim() || null, category_id: kind === 'transfer' ? null : cat.value || null, is_transfer: kind === 'transfer',
+    const body = { pattern: pattern.value.trim(), amount: only('amount'), amount_under: only('amount_under'), amount_over: only('amount_over'), display_name: name.value.trim() || null, category_id: kind === 'transfer' ? null : cat.value || null, is_transfer: kind === 'transfer',
       is_venmo: kind === 'venmo', flag: ['Reimbursed', 'Not my money'].includes(kind) ? kind : null, is_fee: fee.checked, alert: alert.value.trim() || null };
     await busy(save, 'Saving…', async () => {
       const rows = await budgetApi(saved ? 'merchant_rules?id=eq.' + r.id : 'merchant_rules', { method: saved ? 'PATCH' : 'POST', body });
       if (!rows.length) { err.textContent = 'This rule no longer exists. Go back and add it again.'; return; }
-      const note = await resort(saved && cleanText(r.pattern) !== cleanText(body.pattern) ? [r.pattern, body.pattern] : [body.pattern]);
+      const note = await resort(saved && cleanText(before) !== cleanText(body.pattern) ? [before, body.pattern] : [body.pattern]) + await followRule(kind === 'transfer' ? '' : body.display_name, body.pattern);
       if (form.isConnected) back('Saved.' + note);
     });
   });
@@ -140,7 +206,7 @@ function ruleForm(r, cats, back) {
   if (!saved) return;
   main.append(deleteButton('Delete this rule', async () => {
     await budgetApi('merchant_rules?id=eq.' + r.id, { method: 'DELETE' });
-    const note = await resort([r.pattern]);
+    const note = await resort([before]);
     if (form.isConnected) back('Deleted.' + note);
   }));
 }
@@ -155,7 +221,7 @@ async function txRule(t) {
     const g = groupFor(t, groups, rules), r = g ? null : ruleFor(t, rules);
     const back = saved => TX.back(saved);
     const line = g ? row({ title: g.name + ' rules', small: ['Told apart by amount and date'], icon: 'rules', chev: true, go: () => ruleGroup(g.id, '', back) })
-      : r ? row({ title: 'Edit the rule for ' + (r.display_name || r.pattern), small: ['Has “' + r.pattern + '”' + (r.amount === null ? '' : ' for exactly ' + money(r.amount))], icon: 'rules', chev: true, go: () => ruleForm(r, cats, back) })
+      : r ? row({ title: 'Edit the rule for ' + (r.display_name || r.pattern), small: [ruleWhen(r)], icon: 'rules', chev: true, go: () => ruleForm(r, cats, back) })
         : row({ title: 'Make a rule for charges like this', small: ['No rule covers it yet'], icon: 'rules', chev: true, go: () => ruleForm({ pattern: patternFor(t), display_name: t.merchant, category_id: t.category_id, is_transfer: t.is_transfer, is_venmo: t.is_venmo, flag: null }, cats, back) });
     box.append(group('Rule', [line], '', t.edited ? 'You fixed this one by hand, so rules leave it alone.' : ''));
   } catch (e) { box.remove(); }

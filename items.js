@@ -21,7 +21,9 @@ function setItems(c, info) {
   const times = (often, due) => often === 'yearly' ? 1 / 12 : often === 'every 2 weeks' ? due.length || 2 : 1;
   const add = (kind, thing, name, words, price, often, due) => out.push({ kind, thing, name, words: cleanText(words), hint: cleanText((name.match(/\(([^)]*)\)/) || [])[1]), often, due, paid: 0, charges: 0,
     price: price === null ? null : cents(price * times(often, due)) / 100, full: price });
-  data.bills.filter(b => b.category_id === c.id).forEach(b => add('bill', b, b.name, b.match_text || b.name, b.amount, b.frequency, inMonth(b)));
+  // A bill paid with the month before's money belongs to the due date in the next month.
+  const next = monthStart(month, 1), dates = b => b.paid_ahead ? dueDates(b, next, monthEnd(next)) : inMonth(b);
+  data.bills.filter(b => b.category_id === c.id).forEach(b => add('bill', b, b.name, b.match_text || b.name, b.amount, b.frequency, dates(b)));
   if (c.is_business || /subscri/i.test(c.name)) data.subs.filter(s => s.status === 'keep' && !!s.is_business === !!c.is_business)
     .forEach(s => add('sub', s, s.name, (s.match_text || s.name).replace(/\([^)]*\)/g, ''), s.price, s.frequency, s.renewal_date ? inMonth({ frequency: s.frequency, anchor_date: s.renewal_date }) : []));
   // A debt with its own bill is already listed. The rest belong with the other debt payments.
@@ -58,7 +60,8 @@ const itemNote = i => {
   const every = i.full === null ? '' : i.often === 'yearly' ? money(i.full) + ' a year, one month of it' : i.often === 'every 2 weeks' ? (i.due.length || 2) + ' payments of ' + money(i.full) : '';
   const day = d => localDay(d).toLocaleDateString([], { month: 'short', day: 'numeric' });
   const paid = i.charges ? (i.price !== null && cents(i.paid) === cents(i.price) ? 'Paid' : 'Paid ' + money(i.paid)) : i.due.length ? 'Due ' + i.due.map(day).join(', ').replace(/, ([^,]*)$/, ' and $1') : '';
-  return [every, paid].filter(Boolean).join(' · ');
+  const ahead = i.thing.paid_ahead && i.due.length ? 'For ' + shortMonth(monthStart(i.due[0])) : '';
+  return [every, ahead, paid].filter(Boolean).join(' · ');
 };
 const itemPrice = i => i.price === null ? (i.kind === 'fund' ? 'Whole plan' : 'No price') : money(i.price);
 

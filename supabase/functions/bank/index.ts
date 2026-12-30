@@ -121,6 +121,8 @@ async function exchange(publicToken: unknown, owner: unknown) {
 
 const accountRow = (a: Json) => ({ account_id: a.account_id, persistent_id: a.persistent_account_id ?? null, name: a.name, last4: a.mask, type: a.subtype ?? a.type });
 
+const balanceRow = (a: Json) => ({ account_id: a.account_id, available: a.balances.available, current: a.balances.current });
+
 function transactionRow(t: Json) {
   const raw = t.original_description && t.original_description !== t.name ? t.original_description + ' | ' + t.name : t.name;
   return { id: t.transaction_id, pending_id: t.pending_transaction_id, account_id: t.account_id, date: t.date, amount: t.amount, raw,
@@ -133,7 +135,7 @@ async function syncItem(item: Json) {
     const info = (await plaid('/item/get', { access_token })).item;
     await db('plaid_items?id=eq.' + item.id, 'PATCH', { institution_id: info.institution_id, institution_name: info.institution_name });
   }
-  const accounts = (await plaid('/accounts/get', { access_token })).accounts.map(accountRow);
+  const found = (await plaid('/accounts/get', { access_token })).accounts, accounts = found.map(accountRow);
   for (let attempt = 1; ; attempt++) {
     const changed = new Map<string, Json>();
     const removed = new Set<string>();
@@ -151,6 +153,7 @@ async function syncItem(item: Json) {
       throw e;
     }
     await db('rpc/apply_bank_sync', 'POST', { p_item: item.id, p_accounts: accounts, p_transactions: [...changed.values()], p_removed: [...removed], p_cursor: cursor ?? null });
+    await db('rpc/save_synced_balances', 'POST', { p_item: item.id, p_balances: found.map(balanceRow) });
     return { ready: page.transactions_update_status !== 'NOT_READY', changed: changed.size };
   }
 }
@@ -173,7 +176,7 @@ async function balances() {
   const due = (await items()).filter((i: Json) => !i.balances_at || Date.parse(i.balances_at) < cutoff);
   return { results: await eachItem(due, async (item) => {
     const out = await plaid('/accounts/balance/get', { access_token: await decrypt(item.access_token_encrypted) });
-    await db('rpc/apply_bank_balances', 'POST', { p_item: item.id, p_balances: out.accounts.map((a: Json) => ({ account_id: a.account_id, available: a.balances.available, current: a.balances.current })) });
+    await db('rpc/apply_bank_balances', 'POST', { p_item: item.id, p_balances: out.accounts.map(balanceRow) });
     return {};
   }) };
 }
@@ -181,6 +184,8 @@ async function balances() {
 async function handle(req: Request): Promise<Json> {
   const body = await req.json().catch(() => ({}));
   if (await isDailyJob(req)) {
+    // The reminders ask for live balances only when a bill looks short.
+    if (body.action === 'balances') return await balances();
     if (body.action !== 'sync') throw new Fail('bad_request');
     return { results: await eachItem(await items(), syncItem) };
   }

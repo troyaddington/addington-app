@@ -18,3 +18,19 @@ self.addEventListener('fetch', e => {
       .catch(() => caches.match(e.request))
   );
 });
+
+// A reminder arrived. iPhones require every one to be shown.
+self.addEventListener('push', e => {
+  let n = {};
+  try { n = e.data.json(); } catch (err) {}
+  e.waitUntil(self.registration.showNotification(n.title || 'Addington Hub', { body: n.body || '', tag: n.tag, icon: 'icon-192_1.png', data: { open: n.open } }));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const open = (e.notification.data || {}).open || '';
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then(async list => {
+    if (!list.length) return self.clients.openWindow('./' + (open ? '?open=' + open : ''));
+    await list[0].focus();
+    list[0].postMessage({ open });
+  }));
+});

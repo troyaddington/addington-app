@@ -48,7 +48,7 @@ function subscriptions(notice) {
     const card = s => {
       const next = nextRenewal(s, today);
       const when = s.status === 'keep' ? (next ? 'renews ' + fmtDate(next) : 'no renewal date') : s.status === 'ends on date' && s.ends_on ? (s.ends_on < today ? 'ended ' : 'ends ') + fmtDate(s.ends_on) : '';
-      return row({ title: s.name, small: [[BILLED_BY[s.billing_service], s.whose].filter(Boolean).join(' · '), when && when[0].toUpperCase() + when.slice(1), s.note],
+      return row({ title: s.name, small: [[BILLED_BY[s.billing_service], s.whose].filter(Boolean).join(' · '), when && when[0].toUpperCase() + when.slice(1), s.status === 'keep' && learnedNote(s), s.note],
         right: s.price === null ? '' : money(s.price), rightSmall: s.price === null ? '' : s.frequency === 'yearly' ? 'a year' : 'a month', go: open(s) });
     };
     const keep = data.subs.filter(s => s.status === 'keep');
@@ -102,6 +102,7 @@ function subForm(s, data, back, isBusiness) {
     const body = { name: name.value.trim(), price: text ? Number(text) : null, frequency: often.value, billing_service: service.value, whose: whose.value || null,
       account_id: account.value || null, status: status.value, renewal_date: renews.value || null, ends_on: status.value === 'ends on date' ? ends.value : null,
       is_business: business.checked, note: note.value.trim() || null, match_text: match.value.trim() || null };
+    Object.assign(body, dueByHand(s, { renewal_date: body.renewal_date }));
     // After a new name, its charges are still found by the old one.
     if (s && !body.match_text && body.name !== s.name) body.match_text = s.name;
     const rows = await busy(save, 'Saving…', () => budgetApi(s ? 'subscriptions?id=eq.' + s.id : 'subscriptions', { method: s ? 'PATCH' : 'POST', body }));

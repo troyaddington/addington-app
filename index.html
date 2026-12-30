@@ -88,6 +88,7 @@
 <script src="subs.js"></script>
 <script src="helper.js"></script>
 <script src="manage.js"></script>
+<script src="reminders.js"></script>
 <script>
 // Paste the deployed Apps Script web app URL here.
 const API_URL = 'https://script.google.com/macros/s/AKfycbw5WMXFqKbHFmhxtV2MFHCqTr8zJO94zdutdqH5eBPlKNISalXWB3PEdq12bFh_5U5PXw/exec';
@@ -394,6 +395,11 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
 setInterval(refresh, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 token ? showHome() : showGate();
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', ev => openFromNotice(ev.data && ev.data.open));
+if (new URLSearchParams(location.search).get('open')) {
+  openFromNotice(new URLSearchParams(location.search).get('open'));
+  history.replaceState(null, '', location.pathname);
+}
 </script>
 </body>
 </html>

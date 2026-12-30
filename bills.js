@@ -98,7 +98,7 @@ function buildSchedule(data, today) {
 
 async function loadBills() {
   const [accounts, bills, subs, paychecks, payments, cats, members] = await Promise.all([
-    budgetApi('accounts?select=id,name,last4,type,owner,duplicate_of&order=created_at,name'),
+    budgetApi('accounts?select=id,name,last4,type,owner,duplicate_of,balance_at&order=created_at,name'),
     budgetApi('bills?select=*&active=is.true&order=name'),
     budgetApi('subscriptions?select=*&order=name'),
     budgetApi('paychecks?select=*,paycheck_splits(*)'),
@@ -130,12 +130,12 @@ async function billsCalendar(notice) {
 function renderBills(box, data) {
   const today = dayKey(new Date());
   const s = buildSchedule(data, today);
-  const nodes = [];
+  const moves = el('div', {}), nodes = [];
   const soon = s.events.filter(e => !e.missed && !e.paidOn && e.day <= addDays(today, 14));
   const sum = pay => dollars(soon.filter(e => (e.kind === 'pay') === pay).reduce((n, e) => n + e.cents, 0));
   nodes.push(el('section', { className: 'hero' }, el('p', { textContent: 'Next 2 weeks', style: 'margin-bottom:6px' }), el('div', { className: 'two num' },
     el('div', {}, el('b', { textContent: sum(false) }), el('p', { textContent: 'still to pay' })), el('div', {}, el('b', { textContent: sum(true) }), el('p', { textContent: 'coming in' })))));
-  nodes.push(el('div', { className: 'rowbtns' }, button('soft', 'Add a bill', () => billForm(null, data)), button('soft', 'Paychecks', () => paychecks(billsCalendar))));
+  nodes.push(moves, el('div', { className: 'rowbtns' }, button('soft', 'Add a bill', () => billForm(null, data)), button('soft', 'Paychecks', () => paychecks(billsCalendar))));
 
   const late = s.events.filter(e => e.missed);
   if (late.length) nodes.push(group('Not seen yet', late.map(e => eventRow(e, data)), '', 'The date has passed and the bank has not shown these.'));
@@ -144,9 +144,14 @@ function renderBills(box, data) {
     if (e.day !== last) { last = e.day; list = listOf([]); nodes.push(el('p', { className: 'day', textContent: fmtDay(e.day) }), list); }
     list.append(eventRow(e, data));
   });
-  if (s.undated.length) nodes.push(el('p', { className: 'filenote', textContent: 'No due date yet: ' + s.undated.join(', ') + '.' }));
+  if (s.undated.length) nodes.push(el('p', { className: 'filenote', textContent: 'No due date yet: ' + s.undated.join(', ') + '. Each gets a date when its first charge comes in.' }));
   box.replaceChildren(...nodes);
+  movesCard(moves, data.accounts);
 }
+
+const learnedNote = x => x.due_learned ? 'Date learned from the ' + localDay(x.due_learned).toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' charge' : '';
+// Saved with a due date typed in by hand, so older charges do not change it back.
+const dueByHand = (was, now) => was && Object.keys(now).every(k => (was[k] || null) === now[k]) ? {} : { due_set_on: Object.values(now).some(Boolean) ? dayKey(new Date()) : null, due_learned: null };
 
 // `brief` is the short form on the Budget screen, where the day is on the line itself.
 function eventRow(e, data, brief) {
@@ -158,7 +163,7 @@ function eventRow(e, data, brief) {
   else if (!a) state = 'No paying account chosen';
   const open = brief ? () => billsCalendar() : pay ? () => paycheckForm(e.pay, data, billsCalendar) : e.bill ? () => billForm(e.bill, data) : () => subForm(e.sub, data, billsCalendar);
   return row({ title: e.name, icon: pay ? 'pay' : e.sub ? 'repeat' : catIcon(byId(data.cats, e.bill.category_id) || { name: e.name }), tone: pay ? 'green' : e.missed ? 'red' : '',
-    small: brief ? [fmtDay(e.day), e.added] : [a && (pay ? 'into ' : 'from ') + acctText(a), e.added, state], right: (pay ? '+' : '') + dollars(e.cents), rightCls: pay ? 'in' : '', cls: e.paidOn ? 'done' : '', go: open });
+    small: brief ? [fmtDay(e.day), e.added] : [a && (pay ? 'into ' : 'from ') + acctText(a), e.added, state, !pay && !e.paidOn && learnedNote(e.bill || e.sub)], right: (pay ? '+' : '') + dollars(e.cents), rightCls: pay ? 'in' : '', cls: e.paidOn ? 'done' : '', go: open });
 }
 
 // `back` is where to go afterward. A new one can start with a category and other values. Without a due day it is only an item in the plan.
@@ -175,7 +180,7 @@ function billForm(b, data, back, category, start) {
   const type = pickList(v.type, [['bill', 'Bill'], ['debt payment', 'Debt payment']]);
   const cat = pickList(v.category_id, [['', 'No category'], ...data.cats.map(c => [c.id, c.name])]);
   const match = el('input', { value: v.match_text || '', maxLength: 80, placeholder: 'Same as the name' });
-  const dayField = el('label', {}, 'Day it is due (optional)', day), dateField = el('label', {}, 'Any date it is due (optional)', date);
+  const dayField = el('label', {}, 'Day it is due (optional)', day, learnedNote(v) ? el('small', { className: 'filenote', textContent: learnedNote(v) + '.' }) : ''), dateField = el('label', {}, 'Any date it is due (optional)', date);
   const ahead = pickList(v.paid_ahead ? 'yes' : 'no', [['no', 'The month it is paid'], ['yes', 'The month before it is due']]);
   const aheadField = field('Counts in', ahead, 'Choose the month before for a bill like rent that is paid with last month\'s money.');
   const swap = () => { dayField.hidden = often.value !== 'monthly'; dateField.hidden = !dayField.hidden; aheadField.hidden = dayField.hidden; };
@@ -196,6 +201,7 @@ function billForm(b, data, back, category, start) {
     if (!account.value && (monthly ? day.value : date.value)) { err.textContent = 'Choose the account it pulls from.'; return; }
     const body = { name: name.value.trim(), amount: Number(text), frequency: often.value, due_day: monthly ? d || null : null, anchor_date: monthly ? null : date.value || null,
       account_id: account.value || null, type: type.value, paid_ahead: monthly && !!d && ahead.value === 'yes', category_id: cat.value || null, match_text: match.value.trim() || name.value.trim() };
+    Object.assign(body, dueByHand(b, { due_day: body.due_day, anchor_date: body.anchor_date }));
     const rows = await busy(save, 'Saving…', () => budgetApi(b ? 'bills?id=eq.' + b.id : 'bills', { method: b ? 'PATCH' : 'POST', body }));
     if (!rows || !form.isConnected) return;
     if (rows.length) leave('Saved.'); else err.textContent = 'That did not save. Go back and open it again.';

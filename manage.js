@@ -524,6 +524,7 @@ function paycheckForm(p, data, back) {
   const usual = p ? p.paycheck_splits.filter(s => !s.month_end) : [];
   (usual.length ? usual : [{}]).forEach(add);
   const extra = (p && p.paycheck_splits.find(s => s.month_end)) || {};
+  const learned = p && p.paycheck_splits.filter(s => s.amount_learned).sort((a, b) => a.amount_learned < b.amount_learned ? 1 : -1)[0];
   const extraAmount = el('input', { value: extra.amount || '', inputMode: 'decimal', maxLength: 12, placeholder: 'None' });
   const extraAccount = pickList(extra.account_id, [['', 'Choose account'], ...accounts.map(a => [a.id, acctText(a)])]);
   const extraFor = pickList(extra.category_id, [['', 'Anything'], ...data.cats.filter(c => !c.is_business).map(c => [c.id, c.name])]);
@@ -531,7 +532,7 @@ function paycheckForm(p, data, back) {
   more.type = 'button';
   const err = el('p', { className: 'err', role: 'alert' });
   const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
-  const form = el('form', { className: 'evform' }, field('Whose paycheck', who), field('Any payday', date, 'The rest follow every 2 weeks.'), el('div', { className: 'filenote', textContent: 'Where it lands, and how much goes to each' }), box, more,
+  const form = el('form', { className: 'evform' }, field('Whose paycheck', who), field('Any payday', date, 'The rest follow every 2 weeks.'), el('div', { className: 'filenote', textContent: 'Where it lands, and how much goes to each. ' + (learned ? amountNote(learned) + '. Yours is kept if you change it, until newer deposits show otherwise.' : 'The app adjusts it to match your deposits.') }), box, more,
     field('Name in Transactions', match, 'The app uses words from it to see when the money has arrived.'),
     moreOptions(extra.amount, field('Extra on the last check of each month', extraAmount), field('The extra lands in', extraAccount), field('Set aside for', extraFor)), err, save);
   form.addEventListener('submit', async ev => {

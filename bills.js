@@ -48,6 +48,19 @@ function paidDates(b, payments, dates) {
   return day => full(day) ? got[day].date : '';
 }
 
+// What one payday puts in each account: what really came in, or what is expected until then.
+function paydayLines(p, day, payments) {
+  const usual = p.paycheck_splits.filter(s => !s.month_end);
+  // The month's last paycheck is the one whose next falls in another month. Its extra is part of the same deposit, so it joins that account's line.
+  const extras = addDays(day, 14).slice(0, 7) !== day.slice(0, 7) ? p.paycheck_splits.filter(s => s.month_end && Number(s.amount)) : [];
+  const joins = x => usual.find(s => s.account_id === x.account_id);
+  return [...usual, ...extras.filter(x => !joins(x))].map(split => {
+    const came = payments.filter(d => d.source_id === split.id && Math.abs(daysBetween(d.date, day)) <= 5);
+    const inside = split.month_end ? [] : extras.filter(x => joins(x) === split);
+    return { split, extras: inside, paidOn: came.map(d => d.date).sort()[0] || '', cents: (came.length ? came : [split, ...inside]).reduce((n, x) => n + cents(x.amount), 0) };
+  });
+}
+
 // Everything on the calendar, in order.
 function buildSchedule(data, today) {
   const from = addDays(today, -DAYS_BACK), to = addDays(today, DAYS_AHEAD);
@@ -75,22 +88,11 @@ function buildSchedule(data, today) {
       .forEach(day => events.push({ kind: 'sub', sub: s, name: s.name, day, cents: cents(s.price), account: s.account_id }));
   });
 
-  data.paychecks.forEach(p => {
-    const days = dueDates({ frequency: 'every 2 weeks', anchor_date: p.anchor_date }, addDays(today, -4), to);
-    const usual = p.paycheck_splits.filter(s => !s.month_end), extras = p.paycheck_splits.filter(s => s.month_end);
-    // The extra is part of the same deposit, so it is added to that account's line. The check's size varies, so any deposit counts as arrived.
-    const joins = x => usual.find(s => s.account_id === x.account_id);
-    [...usual, ...extras.filter(x => !joins(x))].forEach(s => days.forEach(day => {
-      // The month's last paycheck is the one whose next falls in another month.
-      const last = addDays(day, 14).slice(0, 7) !== day.slice(0, 7);
-      if (s.month_end && !last) return;
-      const extra = last && !s.month_end ? extras.filter(x => joins(x) === s) : [];
-      const paidOn = ((seen[s.id] || []).find(d => Math.abs(daysBetween(d.date, day)) <= 5) || {}).date || '';
-      if (day < today && paidOn) return;
-      const added = extra.map(x => 'includes ' + money(x.amount) + ' for ' + ((byId(data.cats || [], x.category_id) || {}).name || 'the month\'s last check')).join(', ');
-      events.push({ kind: 'pay', pay: p, name: p.who + '\'s paycheck', day, cents: cents(s.amount) + extra.reduce((n, x) => n + cents(x.amount), 0), account: s.account_id, paidOn, missed: day < today, added });
-    }));
-  });
+  data.paychecks.forEach(p => dueDates({ frequency: 'every 2 weeks', anchor_date: p.anchor_date }, addDays(today, -4), to).forEach(day => paydayLines(p, day, data.payments).forEach(l => {
+    if (day < today && l.paidOn) return;
+    const added = l.paidOn ? '' : l.extras.map(x => 'includes ' + money(x.amount) + ' for ' + ((byId(data.cats || [], x.category_id) || {}).name || 'the month\'s last check')).join(', ');
+    events.push({ kind: 'pay', pay: p, split: l.split, name: p.who + '\'s paycheck', day, cents: l.cents, account: l.split.account_id, paidOn: l.paidOn, missed: day < today, added });
+  })));
 
   events.sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : (b.kind === 'pay') - (a.kind === 'pay') || b.cents - a.cents);
   return { events, undated };
@@ -150,6 +152,7 @@ function renderBills(box, data) {
 }
 
 const learnedNote = x => x.due_learned ? 'Date learned from the ' + localDay(x.due_learned).toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' charge' : '';
+const amountNote = s => s.amount_learned ? 'Amount learned from deposits up to ' + localDay(s.amount_learned).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '';
 // Saved with a due date typed in by hand, so older charges do not change it back.
 const dueByHand = (was, now) => was && Object.keys(now).every(k => (was[k] || null) === now[k]) ? {} : { due_set_on: Object.values(now).some(Boolean) ? dayKey(new Date()) : null, due_learned: null };
 
@@ -163,7 +166,7 @@ function eventRow(e, data, brief) {
   else if (!a) state = 'No paying account chosen';
   const open = brief ? () => billsCalendar() : pay ? () => paycheckForm(e.pay, data, billsCalendar) : e.bill ? () => billForm(e.bill, data) : () => subForm(e.sub, data, billsCalendar);
   return row({ title: e.name, icon: pay ? 'pay' : e.sub ? 'repeat' : catIcon(byId(data.cats, e.bill.category_id) || { name: e.name }), tone: pay ? 'green' : e.missed ? 'red' : '',
-    small: brief ? [fmtDay(e.day), e.added] : [a && (pay ? 'into ' : 'from ') + acctText(a), e.added, state, !pay && !e.paidOn && learnedNote(e.bill || e.sub)], right: (pay ? '+' : '') + dollars(e.cents), rightCls: pay ? 'in' : '', cls: e.paidOn ? 'done' : '', go: open });
+    small: brief ? [fmtDay(e.day), e.added] : [a && (pay ? 'into ' : 'from ') + acctText(a), e.added, state, !e.paidOn && (pay ? amountNote(e.split) : learnedNote(e.bill || e.sub))], right: (pay ? '+' : '') + dollars(e.cents), rightCls: pay ? 'in' : '', cls: e.paidOn ? 'done' : '', go: open });
 }
 
 // `back` is where to go afterward. A new one can start with a category and other values. Without a due day it is only an item in the plan.

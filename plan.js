@@ -6,27 +6,30 @@ const isZero = n => Math.abs(n) < 1;
 const whole = n => Number(n).toLocaleString([], { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 let planView = 'left';
 
-// Each paycheck's paydays in a month and what they add up to. The extra comes with the last one.
-function monthPay(paychecks, month) {
+// Each paycheck's paydays in a month and what each one brings: the real deposits once they are in, and the expected amount before.
+function monthPay(paychecks, month, payments) {
   return paychecks.map(p => {
     const days = p.anchor_date ? dueDates({ frequency: 'every 2 weeks', anchor_date: p.anchor_date }, month, monthEnd(month)) : [];
-    const extras = p.paycheck_splits.filter(s => s.month_end);
-    return { p, days, extras, regular: sumOf(p.paycheck_splits.filter(s => !s.month_end), s => s.amount) * days.length, extra: days.length ? sumOf(extras, s => s.amount) : 0 };
+    const checks = days.map(day => {
+      const lines = paydayLines(p, day, payments);
+      return { day, total: sumOf(lines, l => l.cents) / 100, arrived: lines.length > 0 && lines.every(l => l.paidOn), extras: lines.flatMap(l => l.split.month_end ? [l.split] : l.extras) };
+    });
+    return { p, days, checks, extras: p.paycheck_splits.filter(s => s.month_end && Number(s.amount)) };
   });
 }
 
 // Everything the plan needs for one month. `planned` is null for a category nobody has given an amount.
 async function loadPlan(month) {
-  const [cats, plans, paychecks] = await Promise.all([budgetApi('budget_categories?select=*&order=sort_order,name'),
-    budgetApi('month_plans?select=category_id,amount&month=eq.' + month), budgetApi('paychecks?select=*,paycheck_splits(*)&order=who')]);
-  return makePlan(month, cats, plans, paychecks);
+  const [cats, plans, paychecks, payments] = await Promise.all([budgetApi('budget_categories?select=*&order=sort_order,name'),
+    budgetApi('month_plans?select=category_id,amount&month=eq.' + month), budgetApi('paychecks?select=*,paycheck_splits(*)&order=who'), budgetApi('schedule_payments?select=*')]);
+  return makePlan(month, cats, plans, paychecks, payments);
 }
-function makePlan(month, cats, plans, paychecks) {
+function makePlan(month, cats, plans, paychecks, payments) {
   const own = id => plans.find(p => p.category_id === id);
   const planned = c => { const o = own(c.id), n = o ? o.amount : c.monthly_target; return n === null ? null : Number(n); };
-  const home = cats.filter(c => !c.is_business), pay = monthPay(paychecks, month);
+  const home = cats.filter(c => !c.is_business), pay = monthPay(paychecks, month, payments);
   const other = Number((own(null) || {}).amount || 0);
-  const income = sumOf(pay, x => x.regular + x.extra) + other, total = sumOf(home, planned);
+  const income = sumOf(pay, x => sumOf(x.checks, k => k.total)) + other, total = sumOf(home, planned);
   return { month, cats, home, paychecks, pay, own, planned, other, income, total, left: income - total };
 }
 
@@ -56,11 +59,8 @@ function incomeGroup(plan, info) {
   const day = d => localDay(d).toLocaleDateString([], { month: 'short', day: 'numeric' });
   const rows = plan.pay.flatMap(x => [
     ...(x.days.length ? [] : [row({ title: x.p.who + '\'s paychecks', small: [x.p.anchor_date ? 'No payday this month' : 'No payday set'], right: '$0', go: away(() => paycheckForm(x.p, info.bills, backHome)) })]),
-    ...x.days.map((d, i) => {
-      const last = i === x.days.length - 1;
-      return row({ title: x.p.who + '\'s paycheck', small: [day(d), ...(last ? x.extras.map(s => 'Includes ' + money(s.amount) + ((byId(plan.cats, s.category_id) || {}).name ? ' for ' + byId(plan.cats, s.category_id).name : ' extra')) : [])],
-        right: money(x.regular / x.days.length + (last ? x.extra : 0)), go: away(() => paycheckForm(x.p, info.bills, backHome)) });
-    })]);
+    ...x.checks.map(k => row({ title: x.p.who + '\'s paycheck', small: [day(k.day), ...(k.arrived ? ['Arrived'] : k.extras.map(s => 'Includes ' + money(s.amount) + ((byId(plan.cats, s.category_id) || {}).name ? ' for ' + byId(plan.cats, s.category_id).name : ' extra')))],
+      right: money(k.total), go: away(() => paycheckForm(x.p, info.bills, backHome)) }))]);
   rows.push(row({ title: 'Other money', small: [plan.other ? 'Just this month' : 'Tap to add side income or a refund'], right: plan.other ? whole(plan.other) : '', chev: !plan.other, go: away(() => otherMoney(plan)) }), row({ title: 'Add a paycheck', chev: true, go: away(() => paycheckForm(null, info.bills, backHome)) }));
   return planGroup('Money coming in', whole(plan.income), rows);
 }

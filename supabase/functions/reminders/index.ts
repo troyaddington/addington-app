@@ -1,4 +1,4 @@
-// Reminds the family to move money before a bill pulls, and learns due dates from the charges themselves.
+// Reminds the family to move money before a bill pulls, and learns due dates and paycheck amounts from the bank activity itself.
 // Runs every morning after the bank sync. It only reads balances and sends notifications; it never moves money.
 // No secrets to set: the notification keys are made on the first run and kept where only the server can read them.
 // This function checks every caller itself, so the platform's own JWT check stays off for it.
@@ -153,6 +153,49 @@ export function learn(list: Json[], today: string): Json[] {
   return out;
 }
 
+// ---- Learning paycheck amounts ----
+
+// What a paycheck really put in an account around one payday, in cents. Null when nothing has come in.
+function deposit(data: Json, p: Json, s: Json, payday: string, after = '') {
+  const words = cleanText(p.match_text);
+  const came = data.transactions.filter((t: Json) => t.amount < 0 && t.account_id === s.account_id && t.date > after && Math.abs(daysBetween(t.date, payday)) <= 5 && (hasWords(cleanText(t.merchant), words) || hasWords(cleanText(t.raw_merchant), words)));
+  return came.length ? { cents: came.reduce((n: number, t: Json) => n - cents(t.amount), 0), day: came.map((t: Json) => t.date).sort().pop() } : null;
+}
+const monthsLast = (payday: string) => addDays(payday, 14).slice(0, 7) !== payday.slice(0, 7);
+
+// Two checks in a row that agree set the amount. When they vary, it is the middle of the last five, so one big or small check does not throw it off.
+export function learnIncome(data: Json, today: string): Json[] {
+  const out: Json[] = [];
+  for (const p of data.paychecks) {
+    if (!p.anchor_date || !cleanText(p.match_text)) continue;
+    const paydays = dueDates({ frequency: 'every 2 weeks', anchor_date: p.anchor_date }, addDays(today, -160), addDays(today, 5));
+    const came = (s: Json, days: string[]) => days.map((d) => deposit(data, p, s, d, s.amount_set_on ?? '')).filter(Boolean) as Json[];
+    const usualNow: Record<string, number> = {}, extras = p.paycheck_splits.filter((s: Json) => s.month_end);
+    // A change under a dollar is not worth making.
+    const learned = (s: Json, amount: number, from: Json) => {
+      if (Math.abs(amount - cents(s.amount)) < 100) return;
+      out.push({ id: s.id, change: { amount: amount / 100, amount_learned: from.day } });
+      if (!s.month_end) usualNow[s.account_id] = amount;
+    };
+    for (const s of p.paycheck_splits.filter((s: Json) => !s.month_end)) {
+      usualNow[s.account_id] = cents(s.amount);
+      // The month's last check has the extra in it, so it says nothing about the usual ones.
+      const seen = came(s, extras.some((x: Json) => x.account_id === s.account_id) ? paydays.filter((d) => !monthsLast(d)) : paydays);
+      if (seen.length < 2) continue;
+      const [before, last] = seen.slice(-2), sorted = seen.slice(-5).map((c) => c.cents).sort((a, b) => a - b);
+      learned(s, Math.abs(last.cents - before.cents) <= last.cents / 100 ? last.cents : sorted[Math.floor((sorted.length - 1) / 2)], last);
+    }
+    // The extra comes once a month. A smaller one counts right away, so bills are never planned on money that did not come. A bigger one has to come twice.
+    for (const s of extras) {
+      const seen = came(s, paydays.filter(monthsLast)).map((c) => ({ ...c, cents: Math.max(0, c.cents - (usualNow[s.account_id] ?? 0)) }));
+      const last = seen[seen.length - 1], before = seen[seen.length - 2];
+      if (last && last.cents < cents(s.amount)) learned(s, last.cents, last);
+      else if (before && before.cents > cents(s.amount)) learned(s, Math.min(before.cents, last.cents), last);
+    }
+  }
+  return out;
+}
+
 // ---- What is coming, and which account runs short ----
 
 // Matches payments to due dates, so a bill paid early or late lands on the right one.
@@ -178,13 +221,11 @@ function comingUp(data: Json, list: Json[], today: string, to: string) {
   }
   for (const p of data.paychecks) {
     if (!p.anchor_date) continue;
-    const words = cleanText(p.match_text), splits = p.paycheck_splits.filter((s: Json) => !s.month_end), extras = p.paycheck_splits.filter((s: Json) => s.month_end);
+    const splits = p.paycheck_splits.filter((s: Json) => !s.month_end), extras = p.paycheck_splits.filter((s: Json) => s.month_end);
     for (const day of dueDates({ frequency: 'every 2 weeks', anchor_date: p.anchor_date }, today, to)) {
-      const last = addDays(day, 14).slice(0, 7) !== day.slice(0, 7);
       // An extra alone in its account comes on its own. Otherwise it is inside that account's deposit.
-      for (const s of [...splits, ...(last ? extras : [])]) {
-        const came = data.transactions.some((t: Json) => t.amount < 0 && t.account_id === s.account_id && Math.abs(daysBetween(t.date, day)) <= 5 && words && (hasWords(cleanText(t.merchant), words) || hasWords(cleanText(t.raw_merchant), words)));
-        if (!came) events.push({ pay: true, day, cents: cents(s.amount), account: s.account_id });
+      for (const s of [...splits, ...(monthsLast(day) ? extras : [])]) {
+        if (!cleanText(p.match_text) || !deposit(data, p, s, day)) events.push({ pay: true, day, cents: cents(s.amount), account: s.account_id });
       }
     }
   }
@@ -331,9 +372,11 @@ async function run(today: string) {
   let data = await load(today);
   const learned = learn(matchCharges(data), today);
   for (const l of learned) await db(`${l.table}?id=eq.${l.id}`, 'PATCH', l.change, 'return=minimal');
-  if (learned.length) data = await load(today);
+  const income = learnIncome(data, today);
+  for (const l of income) await db('paycheck_splits?id=eq.' + l.id, 'PATCH', l.change, 'return=minimal');
+  if (learned.length || income.length) data = await load(today);
   const devices = await db('push_devices?select=*');
-  const result = { learned: learned.length, sent: 0 };
+  const result = { learned: learned.length, income: income.length, sent: 0 };
   if (!devices.length) return result;
   const due = async (d: Json) => {
     const old = (await db(`reminders_sent?select=key&sent_at=gte.${addDays(today, -40)}`)).map((r: Json) => r.key);

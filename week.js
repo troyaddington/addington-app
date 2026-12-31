@@ -52,7 +52,7 @@ function weekMoney(months, u, today) {
   // Whole dollars, rounded down, so the lines add up to the total and never promise more than there is.
   cats.forEach(x => { x.left = Math.floor(lefts[x.c.id] / 100); x.limit = limits[x.c.id]; x.over = x.spent - x.plan; });
   const planLeft = sumOf(cats, x => Math.max(0, x.plan - x.spent));
-  return { u, start, end, cats: [...cats.filter(x => x.need), ...cats.filter(x => !x.need)], total: sumOf(cats, x => x.left), planLeft, tight: spendable < planLeft, used: u.left > 0 && cashSpent > cash ? cashSpent : 0, held: Math.max(0, u.left - spendable) };
+  return { u, months, start, end, cats: [...cats.filter(x => x.need), ...cats.filter(x => !x.need)], total: sumOf(cats, x => x.left), planLeft, tight: spendable < planLeft, used: u.left > 0 && cashSpent > cash ? cashSpent : 0, held: Math.max(0, u.left - spendable) };
 }
 
 // `home` is the current month's plan and items, already loaded for the Budget screen.
@@ -74,13 +74,12 @@ function weekNodes(w, refresh) {
     return el('div', { className: 'cat' }, b);
   };
   const why = short ? 'The bills due before ' + until + ' are ' + dollars(-u.left) + ' more than you have.'
-    : w.used ? 'You have spent ' + dollars(w.used) + ' this week, more than this week\'s part of your money. What is left has to last until ' + until + '.'
+    : w.used ? 'This week\'s part is already spent: ' + dollars(w.used) + ' went to everyday things. What is left has to last until ' + until + '.'
     : w.tight ? 'Your plan allows more, but the money in your accounts has to last until ' + until + '. Needs come first.'
     : 'You have enough for everything your plan allows this week.';
   const fresh = linkBtn('Refresh', refresh);
   fresh.classList.add('fresh');
   const notes = [w.held >= 100 && u.payday && w.end < addDays(u.to, -1) && dollars(w.held) + ' is kept for ' + day(addDays(w.end, 1)) + ' to ' + day(addDays(u.to, -1)) + '.',
-    w.tight && u.canWait && dollars(u.canWait) + ' in bills can wait until ' + (u.payday ? 'payday' : 'later') + '. Holding them would free that money now, but they would come out of the next paycheck.',
     u.payToday && 'Today\'s paycheck is not in the bank yet, so it is not counted.'].filter(Boolean);
   return [el('section', { className: 'hero' + (short ? ' over' : '') }, el('p', { textContent: 'This week, ' + day(w.start) + ' to ' + day(w.end) }),
     el('h2', { className: 'num', textContent: whole(w.total) }), el('p', { textContent: 'left to spend on everyday things', style: 'margin-bottom:12px' }),
@@ -89,7 +88,7 @@ function weekNodes(w, refresh) {
     el('p', { textContent: why, style: 'margin-top:12px' })),
   el('section', { className: 'group' }, el('div', { className: 'head' }, el('h2', { textContent: 'What you can spend' }), fresh),
     w.cats.length ? listOf(w.cats.map(line)) : el('p', { className: 'hint', textContent: 'No everyday categories with a plan yet.' }),
-    ...notes.map(t => el('p', { className: 'hint', textContent: t })), el('p', { className: 'hint weekfunds', hidden: true }), el('p', { className: 'hint weekasof', role: 'status', textContent: 'Balances from ' + agoText(u.asOf) + '.' }))];
+    pushRow(u, backHome), ...notes.map(t => el('p', { className: 'hint', textContent: t })), el('p', { className: 'hint weekfunds', hidden: true }), el('p', { className: 'hint weekasof', role: 'status', textContent: 'Balances from ' + agoText(u.asOf) + '.' }))];
 }
 
 // Shows the week, and gets new charges and balances when the ones on file are old.

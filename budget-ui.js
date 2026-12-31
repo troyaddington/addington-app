@@ -122,6 +122,10 @@
   .countdown b { font-size:22px; }
   .countdown.done { background:#d9eae0; color:#1f5237; }
   .countdown.minus { background:#f8dcd5; color:#8f2419; }
+  .countdown small { display:block; font-size:14px; }
+  .stop { background:#fdeee0; border-top:1px solid var(--line); padding:12px 14px; }
+  .stop p { margin:4px 0 10px; }
+  body.bud .stop .rowbtns { margin:0; }
   .planner input { width:112px; flex:none; text-align:right; }
   .danger { margin-top:28px; border-top:1px solid var(--line); padding-top:10px; }
   `;

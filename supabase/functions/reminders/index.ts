@@ -87,6 +87,9 @@ export function dueDates(b: Json, from: string, to: string): string[] {
   }
 }
 
+// A bill pushed off in the app keeps the days it was pushed to under its due date. The last one is when it will be paid.
+const movedTo = (row: Json, due: string): string => (row.pushed?.[due] ?? []).slice(-1)[0] ?? due;
+
 // ---- Which charge belongs to which bill or subscription ----
 
 const CYCLE: Record<string, number> = { monthly: 30, 'every 2 weeks': 14, yearly: 365 };
@@ -141,9 +144,9 @@ export function learn(list: Json[], today: string): Json[] {
     if (dueDates(t.when, addDays(today, -400), addDays(today, 400)).length) {
       const before = seen.filter((c: Json) => daysBetween(c.day, last.day) >= cycle * 0.6).pop();
       if (!before) continue;
-      const off = (c: Json) => dueDates(t.when, addDays(c.day, -400), addDays(c.day, 400)).map((d) => daysBetween(d, c.day)).sort((a, b) => Math.abs(a) - Math.abs(b))[0];
+      const off = (c: Json) => dueDates(t.when, addDays(c.day, -400), addDays(c.day, 400)).map((d) => movedTo(t.row, d) === d ? daysBetween(d, c.day) : Math.min(0, daysBetween(d, c.day))).sort((a, b) => Math.abs(a) - Math.abs(b))[0];
       const a = off(before), b = off(last), apart = Math.abs(a - b), slack = cycle === 14 ? 2 : 4;
-      // Paying late on purpose, when that is fine for this bill, does not move its date.
+      // Paying late on purpose, when that is fine for this bill or it was pushed off, does not move its date.
       const onTime = (x: number) => x >= -slack && x <= Math.max(slack, t.row.can_wait_days ?? 0);
       if (onTime(a) || onTime(b) || Math.min(apart, Math.abs(cycle - apart)) > slack) continue;
     }
@@ -206,7 +209,8 @@ function paidDates(t: Json, dates: string[]) {
   const full = (d: string) => d in got && got[d] >= t.cents / 2;
   for (const p of t.charges) {
     if (!dates.length) break;
-    let i = dates.reduce((best, d, n) => Math.abs(daysBetween(p.day, d)) < Math.abs(daysBetween(p.day, dates[best])) ? n : best, 0);
+    const off = (d: string) => Math.min(Math.abs(daysBetween(p.day, d)), Math.abs(daysBetween(p.day, movedTo(t.row, d))));
+    let i = dates.reduce((best, d, n) => off(d) < off(dates[best]) ? n : best, 0);
     if (full(dates[i]) && p.cents >= t.cents / 2 && i < dates.length - 1 && dates[i] < p.day) i++;
     for (let n = 0; n < p.periods && i - n >= 0; n++) got[dates[i - n]] = (got[dates[i - n]] ?? 0) + p.cents;
   }
@@ -220,7 +224,11 @@ function comingUp(data: Json, list: Json[], today: string, to: string) {
     const wide = dueDates(t.when, addDays(today, -95), addDays(to, 31)), paid = paidDates(t, wide);
     // One that is a few days late can still pull any day, and one that can wait is owed until it is paid.
     const waits = t.row.can_wait_days ?? 0, late = Math.max(t.table === 'bills' ? 4 : 0, waits);
-    for (const d of wide) if (d >= addDays(today, -late) && d <= to && !paid(d) && (d >= today || t.table === 'bills' || d >= t.when.anchor_date)) events.push({ waits: waits ? addDays(d, waits) : '', name: t.name, day: d < today ? today : d, due: d, cents: -t.cents, account: t.row.account_id });
+    for (const d of wide) {
+      const day = movedTo(t.row, d), limit = waits ? addDays(d, waits) : '';
+      if (paid(d) || day > to || day < addDays(today, day === d ? -late : -14) || (d < today && t.table !== 'bills' && d < t.when.anchor_date)) continue;
+      events.push({ waits: limit, name: t.name, day: day < today ? today : day, due: day, cents: -t.cents, account: t.row.account_id });
+    }
   }
   for (const p of data.paychecks) {
     if (!p.anchor_date) continue;

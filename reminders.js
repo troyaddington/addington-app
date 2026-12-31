@@ -44,12 +44,11 @@ function reminders(notice) {
 }
 
 // The moves needed before the next payday, at the top of Bills.
-async function movesCard(box, accounts) {
+async function movesCard(box) {
   try {
     const { moves } = await remindApi('moves');
     if (!box.isConnected || !moves.length) return;
-    const times = moves.map(m => (byId(accounts, m.account) || {}).balance_at).filter(Boolean).sort();
-    box.replaceChildren(group('Money to move', moves.map(m => row({ title: m.title, small: [m.body], icon: 'swap' })), '', times.length ? 'Uses bank balances from ' + agoText(times[0]) + '. Open Bank accounts to refresh them.' : ''));
+    box.replaceChildren(group('Money to move', moves.map(m => row({ title: m.title, small: [m.body], icon: 'swap' }))));
   } catch (e) { /* The bills are still listed. */ }
 }
 

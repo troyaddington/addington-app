@@ -8,7 +8,7 @@ async function loadItems(month) {
   // Long lists are asked for in parts, because a web address can only be so long.
   const parts = [];
   for (let i = 0; i < shares.length; i += 80) parts.push(shares.slice(i, i + 80).map(s => s.transaction_id));
-  const rows = (await Promise.all(parts.map(ids => budgetApi('transactions?select=id,date,merchant,raw_merchant&id=in.(' + ids.join(',') + ')')))).flat();
+  const rows = (await Promise.all(parts.map(ids => budgetApi('transactions?select=id,date,account_id,merchant,raw_merchant&id=in.(' + ids.join(',') + ')')))).flat();
   const charges = shares.map(s => Object.assign({}, byId(rows, s.transaction_id), { category_id: s.category_id, share: Number(s.share) }));
   return { month, bills, debtList, funds, charges, plan: null };
 }

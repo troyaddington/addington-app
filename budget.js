@@ -111,7 +111,10 @@ async function budgetHome(notice, again) {
     info.plan = plan;
     if (!box.isConnected) return;
     if (!members.length) { box.replaceChildren(el('p', { className: 'note', textContent: 'This login has not been given access to the family budget yet.' }), button('quiet', 'Sign out of Budget', budgetSignOut)); return; }
+    const week = month === now ? await loadWeek({ plan, info }) : null;
+    if (!box.isConnected) return;
     renderBudget(box, plan, spent, now, alerts, info);
+    if (week) weekCard(box.querySelector('.week'), week);
     const cards = month === now ? [comingUp(box.querySelector('.soon'), info.bills), debtCard(box.querySelector('.debts')), fundCard(box.querySelector('.funds'), info.funds)] : [];
     if (again !== true || !homeScroll) return;
     window.scrollTo(0, homeScroll);
@@ -159,7 +162,7 @@ function renderBudget(box, plan, spent, now, alerts, info) {
   } else top = planHero(plan, months);
   const attention = subAlertRows(alerts, () => subscriptions());
   const business = cats.filter(c => c.is_business);
-  box.replaceChildren(top, ...(attention.length ? [listOf(attention)] : []), ...(month > now ? [] : [monthSoFar(plan, used, !past)]), el('div', { className: 'funds' }), el('div', { className: 'debts' }),
+  box.replaceChildren(...(month === now ? [el('div', { className: 'week' })] : []), top, ...(attention.length ? [listOf(attention)] : []), ...(month > now ? [] : [monthSoFar(plan, used, !past)]), el('div', { className: 'funds' }), el('div', { className: 'debts' }),
     ...planGroups(plan, used, c => categoryMonth(c, month), info), ...(past ? [] : [incomeGroup(plan, info)]), el('div', { className: 'soon' }),
     ...(business.length ? [planGroup('Business', '', business.map(c => el('div', { className: 'cat' }, row({ title: c.name, small: ['Kept out of the plan above'], right: whole(used(c.id)), rightSmall: 'spent', go: away(() => categoryMonth(c, month)) }), itemLines(c, plan.planned(c), info))))] : []));
 }

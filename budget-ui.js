@@ -101,6 +101,8 @@
   .item.gap { font-weight:600; }
   .item small { display:block; color:var(--muted); font-size:13px; font-weight:400; }
   .toggle { display:flex; justify-content:space-between; margin:-6px 2px 6px; }
+  #main .week small { display:block; color:var(--muted); font-size:14px; margin-top:4px; }
+  .week { margin-bottom:24px; }
   .alltx { font-size:19px; color:var(--brand); margin:24px 2px 0; }
   .sofar { margin-bottom:12px; }
   .sofar .bar { height:10px; }

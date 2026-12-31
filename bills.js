@@ -152,6 +152,18 @@ const acctText = a => a ? a.name + (a.last4 ? ' ••' + a.last4 : '') : '';
 // Balances older than this are asked for again when Bills opens.
 const FRESH_MINUTES = 60;
 
+// Gets new charges and balances, and says whether every bank answered. New charges come first, so a bill that was just paid is not also counted as due.
+async function refreshBanks() {
+  let ok = true;
+  try {
+    for (const action of ['sync', 'balances']) ok = (await bankApi(action)).results.every(x => x.ok) && ok;
+  } catch (e) {
+    if (e.message === 'auth') throw e;
+    ok = false;
+  }
+  return ok;
+}
+
 async function billsCalendar(notice) {
   budgetGo('Bills & paydays', showHome, 'bills');
   const msg = savedNote(notice);
@@ -165,19 +177,12 @@ async function billsCalendar(notice) {
     window.scrollTo(0, at);
     return asOf;
   };
-  // New charges come first, so a bill that was just paid is not also counted as due.
   const refresh = async () => {
     err.textContent = '';
     const label = box.querySelector('.fresh');
     if (label) { label.disabled = true; label.textContent = 'Updating…'; }
     let bad = false;
-    try {
-      for (const action of ['sync', 'balances']) bad = (await bankApi(action)).results.some(x => !x.ok) || bad;
-    } catch (e) {
-      if (!box.isConnected) return;
-      if (e.message === 'auth') { budgetFailed(e, err); return; }
-      bad = true;
-    }
+    try { bad = !await refreshBanks(); } catch (e) { if (box.isConnected) budgetFailed(e, err); return; }
     if (!box.isConnected) return;
     try { await show(); } catch (e) { if (box.isConnected) budgetFailed(e, err); return; }
     if (bad && box.isConnected) err.textContent = 'Not every bank could be updated, so some balances may be older. Bank accounts, under More, shows which one.';

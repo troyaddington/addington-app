@@ -115,7 +115,8 @@ function untilPayday(data, events, today) {
   const have = sumOf(free, c => c.now);
   // A bill with no account chosen still has to be paid, and so does any part the set-aside money does not cover.
   const owed = sumOf(free, c => c.bills) + sumOf(due.filter(e => !e.account), e => e.cents) + sumOf(aside.filter(c => c.known), c => Math.max(0, -c.left));
-  return { payday: next ? to : '', to, due, free, aside, have, owed, left: have - owed, payToday: events.some(e => e.kind === 'pay' && e.day === today && !e.paidOn),
+  const covered = sumOf(aside.filter(c => c.known), c => Math.min(c.bills, Math.max(0, c.now)));
+  return { payday: next ? to : '', to, due, free, aside, have, owed, covered, left: have - owed, payToday: events.some(e => e.kind === 'pay' && e.day === today && !e.paidOn),
     asOf: cash.map(c => c.a.balance_at).filter(Boolean).sort()[0] || '' };
 }
 
@@ -191,7 +192,8 @@ function renderBills(box, data, refresh) {
   const days = u.payday ? daysBetween(today, u.payday) : 0;
   nodes.push(el('section', { className: 'hero' + (u.left < 0 ? ' over' : '') }, el('p', { textContent: u.payday ? 'Until payday, ' + shortDay(u.payday) + (days === 1 ? ' (tomorrow)' : ' (' + days + ' days)') : 'Next 2 weeks' }),
     el('h2', { className: 'num', textContent: dollars(Math.abs(u.left)) }), el('p', { textContent: u.left < 0 ? 'short for the bills due' : 'left after the bills due', style: 'margin-bottom:12px' }),
-    el('div', { className: 'two num' }, el('div', {}, el('b', { textContent: dollars(u.have) }), el('p', { textContent: 'you have' })), el('div', {}, el('b', { textContent: dollars(u.owed) }), el('p', { textContent: 'bills due' })))));
+    el('div', { className: 'two num' }, el('div', {}, el('b', { textContent: dollars(u.have) }), el('p', { textContent: 'you have' })), el('div', {}, el('b', { textContent: dollars(u.owed) }), el('p', { textContent: 'bills due' }))),
+    u.covered ? el('p', { textContent: 'Set-aside money covers another ' + dollars(u.covered) + ' in bills.', style: 'margin-top:12px' }) : ''));
   nodes.push(moves);
   const fresh = linkBtn('Refresh', refresh);
   fresh.classList.add('fresh');

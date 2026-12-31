@@ -52,7 +52,7 @@ function weekMoney(months, u, today) {
   // Whole dollars, rounded down, so the lines add up to the total and never promise more than there is.
   cats.forEach(x => { x.left = Math.floor(lefts[x.c.id] / 100); x.limit = limits[x.c.id]; x.over = x.spent - x.plan; });
   const planLeft = sumOf(cats, x => Math.max(0, x.plan - x.spent));
-  return { u, start, end, cats: [...cats.filter(x => x.need), ...cats.filter(x => !x.need)], total: sumOf(cats, x => x.left), planLeft, tight: spendable < planLeft, held: Math.max(0, u.left - spendable) };
+  return { u, start, end, cats: [...cats.filter(x => x.need), ...cats.filter(x => !x.need)], total: sumOf(cats, x => x.left), planLeft, tight: spendable < planLeft, used: u.left > 0 && cashSpent > cash ? cashSpent : 0, held: Math.max(0, u.left - spendable) };
 }
 
 // `home` is the current month's plan and items, already loaded for the Budget screen.
@@ -74,6 +74,7 @@ function weekNodes(w, refresh) {
     return el('div', { className: 'cat' }, b);
   };
   const why = short ? 'The bills due before ' + until + ' are ' + dollars(-u.left) + ' more than you have.'
+    : w.used ? 'You have spent ' + dollars(w.used) + ' this week, more than this week\'s part of your money. What is left has to last until ' + until + '.'
     : w.tight ? 'Your plan allows more, but the money in your accounts has to last until ' + until + '. Needs come first.'
     : 'You have enough for everything your plan allows this week.';
   const fresh = linkBtn('Refresh', refresh);

@@ -65,6 +65,8 @@ async function fundCard(box, funds) {
     const list = await loadPayday();
     if (!box.isConnected || !list) return;
     const total = sumOf(list.moves, m => Math.max(0, m.cents - m.moved));
+    const note = main.querySelector('.weekfunds');
+    if (note && total && list.day <= dayKey(new Date())) { note.textContent = 'The ' + dollars(total) + ' still to move into your funds is not taken out of this.'; note.hidden = false; }
     box.prepend(el('section', { className: 'group' }, el('div', { className: 'head' }, el('h2', { textContent: 'Payday, ' + shortDay(list.day) }), el('span', { className: 'num sum', textContent: total ? dollars(total) + ' to move' : 'All moved' })),
       listOf(list.moves.map(moveRow)), el('p', { className: 'hint', textContent: 'Make these moves in the SoFi app. Each one checks itself off after the bank updates.' })));
   } catch (e) { /* The funds themselves are still listed. */ }

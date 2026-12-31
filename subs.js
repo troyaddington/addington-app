@@ -81,6 +81,7 @@ function subForm(s, data, back, isBusiness) {
   const renews = el('input', { type: 'date', value: v.renewal_date || '' });
   const ends = el('input', { type: 'date', value: v.ends_on || '' });
   const business = el('input', { type: 'checkbox', checked: !!v.is_business });
+  const wait = waitPick(v);
   const note = el('textarea', { value: v.note || '', maxLength: 500 });
   const match = el('input', { value: v.match_text || '', maxLength: 80, placeholder: 'Same as the name' });
   const renewField = el('label', {}, 'Next renewal', renews), endField = el('label', {}, 'Ends on', ends);
@@ -91,7 +92,7 @@ function subForm(s, data, back, isBusiness) {
   const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
   const form = el('form', { className: 'evform' }, el('label', {}, 'Name', name), el('label', {}, 'Price', price), el('label', {}, 'How often', often),
     el('label', {}, 'Status', status), renewField, endField, el('label', {}, 'Billed through', service), el('label', {}, 'Whose account', whose),
-    el('label', {}, 'Paid from', account), el('label', { className: 'check' }, business, 'Business'), field('Name in Transactions', match, 'The app uses that name to find its charges.'), el('label', {}, 'Note', note), err, save);
+    el('label', {}, 'Paid from', account), waitField(wait), el('label', { className: 'check' }, business, 'Business'), field('Name in Transactions', match, 'The app uses that name to find its charges.'), el('label', {}, 'Note', note), err, save);
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
     err.textContent = '';
@@ -101,7 +102,7 @@ function subForm(s, data, back, isBusiness) {
     if (status.value === 'ends on date' && !ends.value) { err.textContent = 'Choose the date it ends.'; return; }
     const body = { name: name.value.trim(), price: text ? Number(text) : null, frequency: often.value, billing_service: service.value, whose: whose.value || null,
       account_id: account.value || null, status: status.value, renewal_date: renews.value || null, ends_on: status.value === 'ends on date' ? ends.value : null,
-      is_business: business.checked, note: note.value.trim() || null, match_text: match.value.trim() || null };
+      is_business: business.checked, can_wait_days: Number(wait.value), note: note.value.trim() || null, match_text: match.value.trim() || null };
     Object.assign(body, dueByHand(s, { renewal_date: body.renewal_date }));
     // After a new name, its charges are still found by the old one.
     if (s && !body.match_text && body.name !== s.name) body.match_text = s.name;

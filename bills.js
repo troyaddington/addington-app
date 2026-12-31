@@ -1,4 +1,4 @@
-// Bills and paydays calendar: what is due, which account it pulls from, and what has been paid.
+// Bills and paydays: what is left after the bills due before payday, then the calendar of what is due, which account it pulls from, and what has been paid.
 const DAYS_AHEAD = 35;
 const DAYS_BACK = 14;
 
@@ -98,9 +98,30 @@ function buildSchedule(data, today) {
   return { events, undated };
 }
 
+// A bill this many days late can still pull, so its money is still spoken for.
+const LATE_DAYS = 4;
+
+// The money on hand and the bills that come out of it before the next payday. Paychecks count only once they are in the bank.
+// Money set aside for something is not ours to spend, so it counts only toward the bills that pull from it.
+function untilPayday(data, events, today) {
+  const next = events.find(e => e.kind === 'pay' && e.day > today && !e.paidOn), to = next ? next.day : addDays(today, 14);
+  const due = events.filter(e => e.kind !== 'pay' && !e.paidOn && e.day >= addDays(today, -LATE_DAYS) && e.day < to);
+  const cash = data.accounts.filter(a => !a.duplicate_of && a.owner !== 'business' && ['checking', 'savings'].includes(a.type)).map(a => {
+    const held = a.balance_available === null ? a.balance_current : a.balance_available;
+    const bills = sumOf(due.filter(e => e.account === a.id), e => e.cents);
+    return { a, known: held !== null, now: cents(held), bills, left: cents(held) - bills };
+  });
+  const free = cash.filter(c => !c.a.set_aside_for), aside = cash.filter(c => c.a.set_aside_for);
+  const have = sumOf(free, c => c.now);
+  // A bill with no account chosen still has to be paid, and so does any part the set-aside money does not cover.
+  const owed = sumOf(free, c => c.bills) + sumOf(due.filter(e => !e.account), e => e.cents) + sumOf(aside.filter(c => c.known), c => Math.max(0, -c.left));
+  return { payday: next ? to : '', to, due, free, aside, have, owed, left: have - owed, payToday: events.some(e => e.kind === 'pay' && e.day === today && !e.paidOn),
+    asOf: cash.map(c => c.a.balance_at).filter(Boolean).sort()[0] || '' };
+}
+
 async function loadBills() {
   const [accounts, bills, subs, paychecks, payments, cats, members] = await Promise.all([
-    budgetApi('accounts?select=id,name,last4,type,owner,duplicate_of,balance_at&order=created_at,name'),
+    budgetApi('accounts?select=id,name,last4,type,owner,duplicate_of,set_aside_for,balance_available,balance_current,balance_at&order=created_at,name'),
     budgetApi('bills?select=*&active=is.true&order=name'),
     budgetApi('subscriptions?select=*&order=name'),
     budgetApi('paychecks?select=*,paycheck_splits(*)'),
@@ -113,15 +134,42 @@ async function loadBills() {
 
 const acctText = a => a ? a.name + (a.last4 ? ' ••' + a.last4 : '') : '';
 
+// Balances older than this are asked for again when Bills opens.
+const FRESH_MINUTES = 60;
+
 async function billsCalendar(notice) {
   budgetGo('Bills & paydays', showHome, 'bills');
   const msg = savedNote(notice);
   const err = el('p', { className: 'err', role: 'alert' });
   const box = el('div', {}, el('p', { className: 'note', textContent: 'Loading…' }));
   main.append(msg, err, box);
-  try {
+  const show = async () => {
     const data = await loadBills();
-    if (box.isConnected) renderBills(box, data);
+    if (!box.isConnected) return '';
+    const at = window.scrollY, asOf = renderBills(box, data, refresh);
+    window.scrollTo(0, at);
+    return asOf;
+  };
+  // New charges come first, so a bill that was just paid is not also counted as due.
+  const refresh = async () => {
+    err.textContent = '';
+    const label = box.querySelector('.fresh');
+    if (label) { label.disabled = true; label.textContent = 'Updating…'; }
+    let bad = false;
+    try {
+      for (const action of ['sync', 'balances']) bad = (await bankApi(action)).results.some(x => !x.ok) || bad;
+    } catch (e) {
+      if (!box.isConnected) return;
+      if (e.message === 'auth') { budgetFailed(e, err); return; }
+      bad = true;
+    }
+    if (!box.isConnected) return;
+    try { await show(); } catch (e) { if (box.isConnected) budgetFailed(e, err); return; }
+    if (bad && box.isConnected) err.textContent = 'Not every bank could be updated, so some balances may be older. Bank accounts, under More, shows which one.';
+  };
+  try {
+    const asOf = await show();
+    if (box.isConnected && asOf && Date.now() - new Date(asOf) > FRESH_MINUTES * 60000) refresh();
   } catch (e) {
     if (!box.isConnected) return;
     box.replaceChildren();
@@ -129,26 +177,43 @@ async function billsCalendar(notice) {
   }
 }
 
-function renderBills(box, data) {
-  const today = dayKey(new Date());
-  const s = buildSchedule(data, today);
-  const moves = el('div', {}), nodes = [];
-  const soon = s.events.filter(e => !e.missed && !e.paidOn && e.day <= addDays(today, 14));
-  const sum = pay => dollars(soon.filter(e => (e.kind === 'pay') === pay).reduce((n, e) => n + e.cents, 0));
-  nodes.push(el('section', { className: 'hero' }, el('p', { textContent: 'Next 2 weeks', style: 'margin-bottom:6px' }), el('div', { className: 'two num' },
-    el('div', {}, el('b', { textContent: sum(false) }), el('p', { textContent: 'still to pay' })), el('div', {}, el('b', { textContent: sum(true) }), el('p', { textContent: 'coming in' })))));
-  nodes.push(moves, el('div', { className: 'rowbtns' }, button('soft', 'Add a bill', () => billForm(null, data)), button('soft', 'Paychecks', () => paychecks(billsCalendar))));
+function accountLeft(c) {
+  const short = c.left < 0;
+  return row({ title: acctText(c.a), icon: 'bank', tone: short ? 'red' : '', small: [c.a.set_aside_for && 'Set aside for ' + c.a.set_aside_for + ', not counted', !c.known ? 'No balance yet' : dollars(c.now) + ' now' + (c.bills ? ', ' + dollars(c.bills) + ' in bills' : ', no bills')],
+    right: c.known ? dollars(Math.abs(c.left)) : '', rightSmall: !c.known ? '' : short ? 'short' : c.a.set_aside_for ? 'set aside' : 'left' });
+}
 
-  const late = s.events.filter(e => e.missed);
+// Returns when the oldest balance on the screen is from.
+function renderBills(box, data, refresh) {
+  const today = dayKey(new Date());
+  const s = buildSchedule(data, today), u = untilPayday(data, s.events, today);
+  const moves = el('div', {}), nodes = [];
+  const days = u.payday ? daysBetween(today, u.payday) : 0;
+  nodes.push(el('section', { className: 'hero' + (u.left < 0 ? ' over' : '') }, el('p', { textContent: u.payday ? 'Until payday, ' + shortDay(u.payday) + (days === 1 ? ' (tomorrow)' : ' (' + days + ' days)') : 'Next 2 weeks' }),
+    el('h2', { className: 'num', textContent: dollars(Math.abs(u.left)) }), el('p', { textContent: u.left < 0 ? 'short for the bills due' : 'left after the bills due', style: 'margin-bottom:12px' }),
+    el('div', { className: 'two num' }, el('div', {}, el('b', { textContent: dollars(u.have) }), el('p', { textContent: 'you have' })), el('div', {}, el('b', { textContent: dollars(u.owed) }), el('p', { textContent: 'bills due' })))));
+  nodes.push(moves);
+  const fresh = linkBtn('Refresh', refresh);
+  fresh.classList.add('fresh');
+  if (u.free.length + u.aside.length) nodes.push(group('What you have', [...u.free, ...u.aside].map(accountLeft), fresh, 'Balances from ' + agoText(u.asOf) + '.' + (u.payToday ? ' Today\'s paycheck is not in the bank yet, so it is not counted.' : '')));
+  // The bills still to pay come first, then the ones already paid early.
+  const paid = s.events.filter(e => e.kind !== 'pay' && !e.missed && e.paidOn && e.day < u.to);
+  nodes.push(group(u.payday ? 'Due before payday' : 'Due in the next 2 weeks', [...u.due, ...paid].map(e => eventRow(e, data, 'dated')), '', u.due.length ? '' : 'Nothing left to pay.'));
+  nodes.push(el('div', { className: 'rowbtns', style: 'margin-top:16px' }, button('soft', 'Add a bill', () => billForm(null, data)), button('soft', 'Paychecks', () => paychecks(billsCalendar))));
+
+  const late = s.events.filter(e => e.missed && !u.due.includes(e));
   if (late.length) nodes.push(group('Not seen yet', late.map(e => eventRow(e, data)), '', 'The date has passed and the bank has not shown these.'));
+  const after = s.events.filter(e => !e.missed && e.day >= u.to);
+  if (after.length) nodes.push(el('h2', { className: 'alltx', textContent: u.payday ? 'Payday and after' : 'Later' }));
   let last = '', list = null;
-  s.events.filter(e => !e.missed).forEach(e => {
+  after.forEach(e => {
     if (e.day !== last) { last = e.day; list = listOf([]); nodes.push(el('p', { className: 'day', textContent: fmtDay(e.day) }), list); }
     list.append(eventRow(e, data));
   });
   if (s.undated.length) nodes.push(el('p', { className: 'filenote', textContent: 'No due date yet: ' + s.undated.join(', ') + '. Each gets a date when its first charge comes in.' }));
   box.replaceChildren(...nodes);
-  movesCard(moves, data.accounts);
+  movesCard(moves);
+  return u.asOf;
 }
 
 const learnedNote = x => x.due_learned ? 'Date learned from the ' + localDay(x.due_learned).toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' charge' : '';
@@ -156,8 +221,9 @@ const amountNote = s => s.amount_learned ? 'Amount learned from deposits up to '
 // Saved with a due date typed in by hand, so older charges do not change it back.
 const dueByHand = (was, now) => was && Object.keys(now).every(k => (was[k] || null) === now[k]) ? {} : { due_set_on: Object.values(now).some(Boolean) ? dayKey(new Date()) : null, due_learned: null };
 
-// `brief` is the short form on the Budget screen, where the day is on the line itself.
-function eventRow(e, data, brief) {
+// `form` is 'dated' for a list with no day headings, or true for the short form on the Budget screen.
+function eventRow(e, data, form) {
+  const brief = form === true, dated = form === 'dated' && !e.missed && !e.paidOn;
   const a = byId(data.accounts, e.account);
   const pay = e.kind === 'pay';
   let state = '';
@@ -166,7 +232,7 @@ function eventRow(e, data, brief) {
   else if (!a) state = 'No paying account chosen';
   const open = brief ? () => billsCalendar() : pay ? () => paycheckForm(e.pay, data, billsCalendar) : e.bill ? () => billForm(e.bill, data) : () => subForm(e.sub, data, billsCalendar);
   return row({ title: e.name, icon: pay ? 'pay' : e.sub ? 'repeat' : catIcon(byId(data.cats, e.bill.category_id) || { name: e.name }), tone: pay ? 'green' : e.missed ? 'red' : '',
-    small: brief ? [fmtDay(e.day), e.added] : [a && (pay ? 'into ' : 'from ') + acctText(a), e.added, state, !e.paidOn && (pay ? amountNote(e.split) : learnedNote(e.bill || e.sub))], right: (pay ? '+' : '') + dollars(e.cents), rightCls: pay ? 'in' : '', cls: e.paidOn ? 'done' : '', go: open });
+    small: brief ? [fmtDay(e.day), e.added] : [dated && (e.day === dayKey(new Date()) ? 'Today' : shortDay(e.day)), a && (pay ? 'into ' : 'from ') + acctText(a), e.added, state, !e.paidOn && (pay ? amountNote(e.split) : learnedNote(e.bill || e.sub))], right: (pay ? '+' : '') + dollars(e.cents), rightCls: pay ? 'in' : '', cls: e.paidOn ? 'done' : '', go: open });
 }
 
 // `back` is where to go afterward. A new one can start with a category and other values. Without a due day it is only an item in the plan.

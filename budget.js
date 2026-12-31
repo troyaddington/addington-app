@@ -229,7 +229,7 @@ async function bankAccounts(notice) {
   try {
     const status = await load();
     if (!box.isConnected || !status.items.length) return;
-    // Balances are asked for only here, when someone is looking, to keep Plaid use low.
+    // Live balances are asked for only when someone is looking, here or on Bills, to keep Plaid use low.
     const out = await bankApi('balances');
     if (out.results.length && box.isConnected) await load();
   } catch (e) {

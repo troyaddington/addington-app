@@ -26,7 +26,7 @@ function pushBills(back) {
     const home = await planWithItems(monthStart(today));
     return { home, months: (await loadWeek(home)).months };
   }, ({ home, months }) => {
-    const data = home.info.bills, top = el('div', { className: 'countdown', role: 'status' }), list = el('div', {}), err = el('p', { className: 'err', role: 'alert' });
+    const data = home.info.bills, top = el('div', { className: 'countdown', role: 'status' }), list = el('div', {}), warn = el('div', {}), err = el('p', { className: 'err', role: 'alert' });
     let asking = '', saving = false;
     const save = async (e, change) => {
       if (saving) return;
@@ -40,7 +40,8 @@ function pushBills(back) {
     const draw = () => {
       const u = untilPayday(data, buildSchedule(data, today).events, today), w = weekMoney(months, u, today), id = e => (e.bill || e.sub).id + e.due;
       top.classList.toggle('minus', u.left < 0);
-      top.replaceChildren(el('b', { className: 'num', textContent: whole(w.total) }), ' to spend this week', el('small', { className: 'num', textContent: dollars(Math.abs(u.left)) + (u.left < 0 ? ' short' : ' left') + ' after bills, until ' + shortDay(u.to) }));
+      top.replaceChildren(el('b', { className: 'num', textContent: dollars(Math.abs(u.left)) }), (u.left < 0 ? ' short before ' : ' to spend until ') + shortDay(u.to), el('small', { className: 'num', textContent: 'Then the next pay ' + (u.next.left < 0 ? 'is ' + dollars(-u.next.left) + ' short for its bills' : 'has ' + dollars(u.next.left) + ' left after its bills') }));
+      warn.replaceChildren(pushWarning(u, w.need));
       const push = e => save(e, days => [...days, u.to]);
       const line = e => {
         const off = u.pushed.includes(e), why = off ? '' : pushLimit(e, u.to), a = byId(data.accounts, e.account);
@@ -55,12 +56,12 @@ function pushBills(back) {
       const before = e => e.pushes.length > 1 ? e.pushes[e.pushes.length - 2] : e.due, all = [...u.due.map(e => [e.day, e]), ...u.pushed.map(e => [before(e), e])].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1].name < b[1].name ? -1 : 1).map(x => x[1]);
       const at = window.scrollY;
       list.replaceChildren(group('Bills before ' + (u.payday ? 'payday' : shortDay(u.to)), all.flatMap(line), '', all.length ? 'Tap one to push it to ' + shortDay(u.to) + '. Tap it again to undo.' : 'Nothing is due before then.'),
-        u.pushed.length ? el('p', { className: 'hint', textContent: dollars(sumOf(u.pushed, e => e.cents)) + ' is pushed off. It comes out of the next paycheck instead.' }) : '',
+        u.pushed.length ? el('p', { className: 'hint', textContent: dollars(sumOf(u.pushed, e => e.cents)) + ' is pushed off, so the next paycheck pays it.' }) : '',
         el('p', { className: 'hint', textContent: 'This only changes the plan in the app. If a bill is on autopay, it will still be charged on its usual day unless you change that with the company. If it is, the app counts it as paid.' }));
       window.scrollTo(0, at);
     };
     draw();
-    return [top, err, list];
+    return [top, warn, err, list];
   });
 }
 

@@ -140,8 +140,36 @@ function untilPayday(data, events, today) {
   // These are still owed. They could only come out of the next paycheck instead.
   const wait = due.filter(e => waitDays(e) && waitsUntil(e) >= to), must = due.filter(e => !wait.includes(e));
   const canWait = sumOf(wait.filter(e => !e.account || free.some(c => c.a.id === e.account)), e => e.cents);
-  return { payday: next ? to : '', to, due, must, wait, canWait, pushed, free, aside, have, owed, covered, left: have - owed, payToday: events.some(e => e.kind === 'pay' && e.day === today && !e.paidOn),
+  return { next: afterPayday(data, events, to, sumOf(free, c => c.left), aside), payday: next ? to : '', to, due, must, wait, canWait, pushed, free, aside, have, owed, covered, left: have - owed, payToday: events.some(e => e.kind === 'pay' && e.day === today && !e.paidOn),
     asOf: cash.map(c => c.a.balance_at).filter(Boolean).sort()[0] || '' };
+}
+
+// What the paycheck on the next payday leaves once it has paid its own bills, with the ones pushed onto it. Cash left from before is not counted, because it can be spent by then.
+function afterPayday(data, events, day, left, aside) {
+  const later = events.find(e => e.kind === 'pay' && e.day > day), to = later ? later.day : addDays(day, 14);
+  const inside = events.filter(e => e.day >= day && e.day < to && !e.paidOn), pay = inside.filter(e => e.kind === 'pay'), bills = inside.filter(e => e.kind !== 'pay');
+  const held = id => aside.some(c => c.a.id === id), total = (list, id) => sumOf(list.filter(e => e.account === id), e => e.cents);
+  // Set-aside accounts pay their own bills, and only what they can't cover comes out of the rest.
+  const gap = sumOf(aside, c => Math.max(0, total(bills, c.a.id) - total(pay, c.a.id) - Math.max(0, c.left)));
+  return { to, left: Math.min(0, left) + sumOf(pay.filter(e => !held(e.account)), e => e.cents) - sumOf(bills.filter(e => !held(e.account)), e => e.cents) - gap };
+}
+
+// The same card on top of Budget and of Bills: the cash that can be spent until payday.
+function cashHero(u, need, ...more) {
+  const days = daysBetween(dayKey(new Date()), u.to), short = u.left < 0, pushed = sumOf(u.pushed, e => e.cents), until = u.payday ? 'payday, ' + shortDay(u.payday) : shortDay(u.to);
+  const say = t => t ? el('p', { textContent: t, style: 'margin-top:12px' }) : '';
+  return el('section', { className: 'hero' + (short ? ' over' : '') }, el('p', { textContent: short ? 'Short before ' + until : 'You can spend' }), el('h2', { className: 'num', textContent: dollars(Math.abs(u.left)) }),
+    el('p', { textContent: short ? 'more is due than you have' : 'until ' + until + (days > 7 ? ', about ' + whole(Math.floor(u.left * 7 / days / 100)) + ' a week' : days === 1 ? ' (tomorrow)' : ''), style: 'margin-bottom:12px' }),
+    el('div', { className: 'two num' }, el('div', {}, el('b', { textContent: dollars(u.have) }), el('p', { textContent: 'you have' })), el('div', {}, el('b', { textContent: dollars(u.owed) }), el('p', { textContent: 'bills due by then' }))),
+    say(pushed && u.next.left >= Math.max(0, need) && 'The ' + dollars(pushed) + ' you pushed comes out of the next pay, which has ' + dollars(u.next.left) + ' left after its bills.'), ...more.map(say));
+}
+
+// Only when pushed bills would leave the next pay period short. `need` is the everyday plan for that period.
+function pushWarning(u, need) {
+  const pushed = sumOf(u.pushed, e => e.cents), { left, to } = u.next;
+  if (!pushed || left >= need) return '';
+  return el('div', { className: 'list pad stop', role: 'status' }, el('b', { textContent: 'The next pay would run short' }), el('p', { textContent: left < 0 ? 'With the ' + dollars(pushed) + ' you pushed, its bills are ' + dollars(-left) + ' more than the pay coming in.'
+    : 'With the ' + dollars(pushed) + ' you pushed, it has ' + dollars(left) + ' left after bills until ' + shortDay(to) + '. Your everyday plan for those days is ' + whole(need / 100) + '.' }));
 }
 
 async function loadBills() {
@@ -218,12 +246,7 @@ function renderBills(box, data, refresh) {
   const today = dayKey(new Date());
   const s = buildSchedule(data, today), u = untilPayday(data, s.events, today);
   const moves = el('div', {}), nodes = [];
-  const days = u.payday ? daysBetween(today, u.payday) : 0;
-  nodes.push(el('section', { className: 'hero' + (u.left < 0 ? ' over' : '') }, el('p', { textContent: u.payday ? 'Until payday, ' + shortDay(u.payday) + (days === 1 ? ' (tomorrow)' : ' (' + days + ' days)') : 'Next 2 weeks' }),
-    el('h2', { className: 'num', textContent: dollars(Math.abs(u.left)) }), el('p', { textContent: u.left < 0 ? 'short for the bills due' : 'left after the bills due', style: 'margin-bottom:12px' }),
-    el('div', { className: 'two num' }, el('div', {}, el('b', { textContent: dollars(u.have) }), el('p', { textContent: 'you have' })), el('div', {}, el('b', { textContent: dollars(u.owed) }), el('p', { textContent: 'bills due' }))),
-    u.canWait ? el('p', { textContent: dollars(u.canWait) + ' of the bills due can wait until ' + (u.payday ? 'payday' : 'later') + '.', style: 'margin-top:12px' }) : '',
-    u.covered ? el('p', { textContent: 'Set-aside money covers another ' + dollars(u.covered) + ' in bills.', style: 'margin-top:12px' }) : ''));
+  nodes.push(cashHero(u, 0, u.canWait && dollars(u.canWait) + ' of the bills due can wait until ' + (u.payday ? 'payday' : 'later') + '.', u.covered && 'Set-aside money covers another ' + dollars(u.covered) + ' in bills.'), pushWarning(u, 0));
   nodes.push(pushRow(u, billsCalendar), moves);
   const fresh = linkBtn('Refresh', refresh);
   fresh.classList.add('fresh');

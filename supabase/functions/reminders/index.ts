@@ -258,7 +258,8 @@ export function findMoves(data: Json, list: Json[], today: string): Json[] {
   }).filter(Boolean).sort((x: Json, y: Json) => x.first.day < y.first.day ? -1 : 1);
   const taken: Record<string, number> = {};
   return short.map(({ a, first, need, more }: Json) => {
-    const options = accounts.filter((s: Json) => s.id !== a.id && !short.some((x: Json) => x.a.id === s.id)).map((s: Json) => {
+    // Money set aside for something stays put, unless it is needed for that same thing.
+    const options = accounts.filter((s: Json) => s.id !== a.id && (!s.set_aside_for || cleanText(s.set_aside_for) === cleanText(a.set_aside_for)) && !short.some((x: Json) => x.a.id === s.id)).map((s: Json) => {
       const near = s.plaid_item_id === a.plaid_item_id;
       const by = [near ? addDays(first.day, -1) : businessDaysBefore(first.day, 3), today].sort().pop()!;
       return { s, by, spare: Math.max(0, lowest(s, by) - (taken[s.id] ?? 0)) };

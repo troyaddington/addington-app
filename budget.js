@@ -245,7 +245,7 @@ function renderBanks(box, accounts, members, status) {
   status.items.forEach(item => {
     const cards = accounts.filter(a => a.plaid_item_id === item.id).map(a => {
       const original = a.duplicate_of && byId(accounts, a.duplicate_of);
-      const sub = [a.last4 && '••' + a.last4, a.owner, a.duplicate_of && 'same as ' + (original ? original.name : 'another account') + ', counted once'].filter(Boolean).join(' · ');
+      const sub = [a.last4 && '••' + a.last4, a.owner, a.duplicate_of && 'same as ' + (original ? original.name : 'another account') + ', counted once', a.set_aside_for && 'set aside for ' + a.set_aside_for].filter(Boolean).join(' · ');
       const bal = a.balance_available === null ? a.balance_current : a.balance_available;
       return row({ title: a.name, small: [sub], right: bal === null ? '' : money(bal), rightSmall: a.balance_at ? agoText(a.balance_at) : '', go: () => accountForm(a, accounts, owners) });
     });
@@ -333,18 +333,19 @@ function accountForm(a, accounts, owners) {
   const same = el('select', {}, el('option', { value: '', textContent: 'No, count it' }), ...others.map(o => el('option', { value: o.id, textContent: 'Same as ' + o.name + (o.last4 ? ' ••' + o.last4 : '') + (o.owner ? ' (' + o.owner + ')' : '') })));
   same.value = a.duplicate_of || '';
   const isOriginal = accounts.some(o => o.duplicate_of === a.id);
+  const aside = el('input', { value: a.set_aside_for || '', maxLength: 60, placeholder: 'Nothing in particular' });
   const err = el('p', { className: 'err', role: 'alert' });
   const save = el('button', { className: 'btn', type: 'submit', textContent: 'Save' });
   const form = el('form', { className: 'evform' }, el('label', {}, 'Whose account is it?', owner));
   if (isOriginal) form.append(el('p', { className: 'filenote', textContent: 'This account also shows up under another login. This copy is the one that counts.' }));
   else if (others.length) form.append(el('label', {}, 'Is it already listed under another login?', same));
-  form.append(err, save);
+  form.append(field('Money here is set aside for', aside, 'The app will not suggest moving it out to pay for anything else.'), err, save);
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
     err.textContent = '';
     save.disabled = true; save.textContent = 'Saving…';
     try {
-      const rows = await budgetApi('accounts?id=eq.' + a.id, { method: 'PATCH', body: { owner: owner.value || null, duplicate_of: isOriginal ? null : same.value || null } });
+      const rows = await budgetApi('accounts?id=eq.' + a.id, { method: 'PATCH', body: { owner: owner.value || null, duplicate_of: isOriginal ? null : same.value || null, set_aside_for: aside.value.trim() || null } });
       if (!form.isConnected) return;
       if (rows.length) { bankAccounts(); return; }
       err.textContent = 'That did not save. Go back and open it again.';

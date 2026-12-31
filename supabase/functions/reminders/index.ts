@@ -143,7 +143,9 @@ export function learn(list: Json[], today: string): Json[] {
       if (!before) continue;
       const off = (c: Json) => dueDates(t.when, addDays(c.day, -400), addDays(c.day, 400)).map((d) => daysBetween(d, c.day)).sort((a, b) => Math.abs(a) - Math.abs(b))[0];
       const a = off(before), b = off(last), apart = Math.abs(a - b), slack = cycle === 14 ? 2 : 4;
-      if (Math.abs(a) <= slack || Math.abs(b) <= slack || Math.min(apart, Math.abs(cycle - apart)) > slack) continue;
+      // Paying late on purpose, when that is fine for this bill, does not move its date.
+      const onTime = (x: number) => x >= -slack && x <= Math.max(slack, t.row.can_wait_days ?? 0);
+      if (onTime(a) || onTime(b) || Math.min(apart, Math.abs(cycle - apart)) > slack) continue;
     }
     const change = t.table === 'bills'
       ? t.when.frequency === 'monthly' ? { due_day: Number(last.day.slice(8)) } : { anchor_date: last.day }
@@ -216,8 +218,9 @@ function comingUp(data: Json, list: Json[], today: string, to: string) {
   for (const t of list) {
     if (!t.row.account_id || !t.cents) continue;
     const wide = dueDates(t.when, addDays(today, -95), addDays(to, 31)), paid = paidDates(t, wide);
-    // One that is a few days late can still pull any day.
-    for (const d of wide) if (d >= addDays(today, t.table === 'bills' ? -4 : 0) && d <= to && !paid(d)) events.push({ name: t.name, day: d < today ? today : d, due: d, cents: -t.cents, account: t.row.account_id });
+    // One that is a few days late can still pull any day, and one that can wait is owed until it is paid.
+    const waits = t.row.can_wait_days ?? 0, late = Math.max(t.table === 'bills' ? 4 : 0, waits);
+    for (const d of wide) if (d >= addDays(today, -late) && d <= to && !paid(d) && (d >= today || t.table === 'bills' || d >= t.when.anchor_date)) events.push({ waits: waits ? addDays(d, waits) : '', name: t.name, day: d < today ? today : d, due: d, cents: -t.cents, account: t.row.account_id });
   }
   for (const p of data.paychecks) {
     if (!p.anchor_date) continue;
@@ -254,10 +257,13 @@ export function findMoves(data: Json, list: Json[], today: string): Json[] {
   const short = accounts.map((a: Json) => {
     let held = a.now, low = 0, first: Json = null;
     for (const e of a.events) { held += e.cents; if (held < 0 && !e.pay && !first) first = e; low = Math.min(low, held); }
-    return first && { a, first, need: Math.ceil(-low / 500) * 500, more: a.events.filter((e: Json) => !e.pay && e !== first && e.day >= first.day).length };
+    // The same again without the bills that can wait for the next payday.
+    let kept = a.now, least = 0;
+    for (const e of a.events) if (!paydays[0] || !e.waits || e.day >= paydays[0] || e.waits < paydays[0]) { kept += e.cents; least = Math.min(least, kept); }
+    return first && { a, first, need: Math.ceil(-low / 500) * 500, must: Math.ceil(-least / 500) * 500, more: a.events.filter((e: Json) => !e.pay && e !== first && e.day >= first.day).length };
   }).filter(Boolean).sort((x: Json, y: Json) => x.first.day < y.first.day ? -1 : 1);
   const taken: Record<string, number> = {};
-  return short.map(({ a, first, need, more }: Json) => {
+  return short.map(({ a, first, need, must, more }: Json) => {
     // Money set aside for something stays put, unless it is needed for that same thing.
     const options = accounts.filter((s: Json) => s.id !== a.id && (!s.set_aside_for || cleanText(s.set_aside_for) === cleanText(a.set_aside_for)) && !short.some((x: Json) => x.a.id === s.id)).map((s: Json) => {
       const near = s.plaid_item_id === a.plaid_item_id;
@@ -266,7 +272,7 @@ export function findMoves(data: Json, list: Json[], today: string): Json[] {
     }).sort((x: Json, y: Json) => Number(y.spare >= need) - Number(x.spare >= need) || y.spare - x.spare);
     const best = options[0]?.spare > 0 ? options[0] : null, by = best?.by ?? today;
     if (best) taken[best.s.id] = (taken[best.s.id] ?? 0) + Math.min(need, best.spare);
-    return { account: a.id, to: accountName(a), from: best ? accountName(best.s) : '', need, spare: best?.spare ?? 0, by, bill: first.name, bill_cents: -first.cents, bill_day: first.due, more, until: to };
+    return { account: a.id, to: accountName(a), from: best ? accountName(best.s) : '', need, must, spare: best?.spare ?? 0, by, bill: first.name, bill_cents: -first.cents, bill_day: first.due, more, until: to };
   });
 }
 
@@ -282,7 +288,9 @@ export function wording(m: Json, today: string) {
   const when = m.by <= today ? 'today' : 'by ' + dayText(m.by);
   const why = `${m.bill} takes ${money(m.bill_cents)} on ${dayText(m.bill_day)}` + (m.more ? `, and ${m.more} more ${m.more === 1 ? 'payment comes' : 'payments come'} out by ${dayText(m.until)}.` : '.');
   const source = !m.from ? 'No other account has money to spare.' : m.spare < m.need ? `${m.from} can spare only about ${money(Math.floor(m.spare / 100) * 100)}.` : '';
-  return { title: `Move ${money(m.need)} to ${m.to}`, body: [m.from ? `From ${m.from}, ${when}.` : `Needed ${when}.`, why, source, 'Skip this if it is already on the way.'].filter(Boolean).join(' ') };
+  // Autopay still tries on the usual day, so the full amount stays the main advice.
+  const flex = m.must >= m.need ? '' : m.must ? `If money is tight, ${money(m.must)} is enough: the rest is for bills that can wait until payday.` : 'If money is tight, the bills that can wait could be paid after payday instead, but autopay will still try.';
+  return { title: `Move ${money(m.need)} to ${m.to}`, body: [m.from ? `From ${m.from}, ${when}.` : `Needed ${when}.`, why, source, flex, 'Skip this if it is already on the way.'].filter(Boolean).join(' ') };
 }
 
 // Once the day before it has to go, and once more on the last day.

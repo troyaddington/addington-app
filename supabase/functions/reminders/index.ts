@@ -109,6 +109,15 @@ function chargeLines(t: Json) {
   return [{ day, account: t.account_id, cents: cents(t.amount) / t.periods_covered, texts: [cleanText(t.merchant), cleanText(t.raw_merchant)], periods: t.periods_covered }];
 }
 
+// A payment the bank sent back did not pay the bill. The latest one still standing when the money came back is the one returned, so a retry after that counts.
+function dropReturned(t: Json, transactions: Json[]) {
+  const back = transactions.filter((x) => x.amount < 0).flatMap(chargeLines).filter((x: Json) => x.texts.some((text: string) => hasWords(text, t.words))).sort((a: Json, b: Json) => a.day < b.day ? -1 : 1);
+  for (const x of back) {
+    const hit = t.charges.filter((c: Json) => c.account === x.account && c.cents * c.periods === -x.cents * x.periods && c.day <= x.day && daysBetween(c.day, x.day) <= 30).pop();
+    if (hit) { t.charges = t.charges.filter((c: Json) => c !== hit); t.returned = [...(t.returned ?? []), hit.day]; }
+  }
+}
+
 export function matchCharges(data: Json): Json[] {
   const list = things(data);
   for (const c of data.transactions.filter((t: Json) => t.amount > 0).flatMap(chargeLines)) {
@@ -122,6 +131,7 @@ export function matchCharges(data: Json): Json[] {
   }
   for (const t of list) {
     t.charges.sort((a: Json, b: Json) => a.day < b.day ? -1 : 1);
+    if (t.table === 'bills') dropReturned(t, data.transactions);
     // A store we also shop at, like Walmart for Walmart+, has far more charges than one bill would. Then only the exact price counts.
     const span = t.charges.length ? daysBetween(t.charges[0].day, t.charges[t.charges.length - 1].day) : 0;
     if (t.charges.length > 2 * (span / CYCLE[t.when.frequency] + 1)) t.charges = t.charges.filter((c: Json) => c.cents === t.cents);
@@ -226,7 +236,9 @@ function comingUp(data: Json, list: Json[], today: string, to: string) {
     const waits = t.row.can_wait_days ?? 0, late = Math.max(t.table === 'bills' ? 4 : 0, waits);
     for (const d of wide) {
       const day = movedTo(t.row, d), limit = waits ? addDays(d, waits) : '';
-      if (paid(d) || day > to || day < addDays(today, day === d ? -late : -14) || (d < today && t.table !== 'bills' && d < t.when.anchor_date)) continue;
+      // One whose payment came back is known to be unpaid, so it stays owed longer.
+      const known = day !== d || t.returned?.some((r: string) => Math.abs(daysBetween(r, d)) <= 14);
+      if (paid(d) || day > to || day < addDays(today, known ? -14 : -late) || (d < today && t.table !== 'bills' && d < t.when.anchor_date)) continue;
       events.push({ waits: limit, name: t.name, day: day < today ? today : day, due: day, cents: -t.cents, account: t.row.account_id });
     }
   }

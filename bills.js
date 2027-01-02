@@ -34,15 +34,20 @@ function dueDates(b, from, to) {
 const pushesOf = (x, due) => (x.pushed || {})[due] || [];
 const movedTo = (x, due) => pushesOf(x, due).slice(-1)[0] || due;
 
+// The due date a payment belongs to. One that was pushed off can be paid near its new day, or near the old one if autopay took it anyway.
+function dueFor(b, dates, date) {
+  const off = d => Math.min(Math.abs(daysBetween(date, d)), Math.abs(daysBetween(date, movedTo(b, d))));
+  return dates.reduce((best, d, n) => off(d) < off(dates[best]) ? n : best, 0);
+}
+
 // Matches payments to due dates, so rent paid a week early or a bill paid late lands on the right month.
 function paidDates(b, payments, dates) {
   const got = {};
   const full = day => cents(b.amount) > 0 ? (got[day] ? got[day].cents : 0) >= cents(b.amount) / 2 : !!got[day];
-  [...payments].sort((x, y) => x.date < y.date ? -1 : 1).forEach(p => {
+  // Money the bank sent back did not pay anything.
+  payments.filter(p => !p.returned_on).sort((x, y) => x.date < y.date ? -1 : 1).forEach(p => {
     if (!dates.length) return;
-    // One that was pushed off can be paid near its new day, or near the old one if autopay took it anyway.
-    const off = d => Math.min(Math.abs(daysBetween(p.date, d)), Math.abs(daysBetween(p.date, movedTo(b, d))));
-    let i = dates.reduce((best, d, n) => off(d) < off(dates[best]) ? n : best, 0);
+    let i = dueFor(b, dates, p.date);
     const each = cents(p.amount) / p.periods_covered;
     // This one is already paid, so a second full payment is for the next.
     if (full(dates[i]) && each >= cents(b.amount) / 2 && i < dates.length - 1 && dates[i] < p.date) i++;
@@ -78,13 +83,13 @@ function buildSchedule(data, today) {
     const wide = dueDates(b, addDays(today, -95), addDays(to, 31));
     // An item without a due day belongs only to the plan.
     if (!wide.length) return;
-    const paid = paidDates(b, seen[b.id] || [], wide);
+    const paid = paidDates(b, seen[b.id] || [], wide), back = (seen[b.id] || []).filter(p => p.returned_on).map(p => ({ due: wide[dueFor(b, wide, p.date)], on: p.returned_on }));
     wide.forEach(due => {
       const paidOn = paid(due), day = paidOn ? due : movedTo(b, due);
       if (day < from || day > to) return;
       // Without its bank wording the app can't tell whether a past bill was paid, so it only looks ahead.
       if (day < today && (paidOn || !b.match_text || day < b.anchor_date)) return;
-      events.push({ kind: 'bill', bill: b, name: b.name, due, pushes: pushesOf(b, due), day, cents: cents(b.amount), account: b.account_id, paidOn, missed: day < today });
+      events.push({ kind: 'bill', bill: b, name: b.name, due, pushes: pushesOf(b, due), returned: paidOn ? '' : back.filter(x => x.due === due).map(x => x.on).sort().pop() || '', day, cents: cents(b.amount), account: b.account_id, paidOn, missed: day < today });
     });
   });
 
@@ -124,7 +129,7 @@ const waitField = pick => field('Can it be late?', pick, 'For when money is tigh
 // Money set aside for something is not ours to spend, so it counts only toward the bills that pull from it.
 function untilPayday(data, events, today) {
   const next = events.find(e => e.kind === 'pay' && e.day > today && !e.paidOn), to = next ? next.day : addDays(today, 14);
-  const due = events.filter(e => e.kind !== 'pay' && !e.paidOn && (e.day >= addDays(today, -LATE_DAYS) || waitsUntil(e) >= today || e.pushes.length) && e.day < to);
+  const due = events.filter(e => e.kind !== 'pay' && !e.paidOn && (e.day >= addDays(today, -LATE_DAYS) || waitsUntil(e) >= today || e.pushes.length || e.returned) && e.day < to);
   // Pushed off from before this payday, so the next paycheck pays them.
   const pushed = events.filter(e => e.kind !== 'pay' && !e.paidOn && e.pushes.length && e.day >= to && (e.pushes[e.pushes.length - 2] || e.due) < to);
   const cash = data.accounts.filter(a => !a.duplicate_of && a.owner !== 'business' && ['checking', 'savings'].includes(a.type)).map(a => {
@@ -279,6 +284,8 @@ const amountNote = s => s.amount_learned ? 'Amount learned from deposits up to '
 // Saved with a due date typed in by hand, so older charges do not change it back.
 const dueByHand = (was, now) => was && Object.keys(now).every(k => (was[k] || null) === now[k]) ? {} : { due_set_on: Object.values(now).some(Boolean) ? dayKey(new Date()) : null, due_learned: null };
 
+const returnedNote = e => e.returned && !e.paidOn && el('small', { className: 'overtext', textContent: 'The payment came back ' + shortDay(e.returned) + ', so it is still owed' });
+
 // `form` is 'dated' for a list with no day headings, or true for the short form on the Budget screen.
 function eventRow(e, data, form) {
   const brief = form === true, listed = form === 'dated' && !e.paidOn, dated = listed && !e.missed;
@@ -289,8 +296,8 @@ function eventRow(e, data, form) {
   else if (e.missed) state = (pay ? 'Expected ' : 'Was due ') + shortDay(e.day);
   else if (!a) state = 'No paying account chosen';
   const open = brief ? () => billsCalendar() : pay ? () => paycheckForm(e.pay, data, billsCalendar) : e.bill ? () => billForm(e.bill, data) : () => subForm(e.sub, data, billsCalendar);
-  return row({ title: e.name, icon: pay ? 'pay' : e.sub ? 'repeat' : catIcon(byId(data.cats, e.bill.category_id) || { name: e.name }), tone: pay ? 'green' : e.missed ? 'red' : '',
-    small: brief ? [fmtDay(e.day), e.added, !pay && !e.paidOn && e.pushes.length && 'Pushed off from ' + shortDay(e.due)] : [dated && (e.day === dayKey(new Date()) ? 'Today' : shortDay(e.day)), a && (pay ? 'into ' : 'from ') + acctText(a), e.added, state, !e.paidOn && !pay && e.pushes.length && 'Pushed off from ' + shortDay(e.due), listed && waitDays(e) && 'Can wait until ' + shortDay(waitsUntil(e)), !e.paidOn && (pay ? amountNote(e.split) : learnedNote(e.bill || e.sub))], right: (pay ? '+' : '') + dollars(e.cents), rightCls: pay ? 'in' : '', cls: e.paidOn ? 'done' : '', go: open });
+  return row({ title: e.name, icon: pay ? 'pay' : e.sub ? 'repeat' : catIcon(byId(data.cats, e.bill.category_id) || { name: e.name }), tone: pay ? 'green' : e.missed || e.returned ? 'red' : '',
+    small: brief ? [fmtDay(e.day), e.added, returnedNote(e), !pay && !e.paidOn && e.pushes.length && 'Pushed off from ' + shortDay(e.due)] : [dated && (e.day === dayKey(new Date()) ? 'Today' : shortDay(e.day)), a && (pay ? 'into ' : 'from ') + acctText(a), e.added, state, returnedNote(e), !e.paidOn && !pay && e.pushes.length && 'Pushed off from ' + shortDay(e.due), listed && waitDays(e) && 'Can wait until ' + shortDay(waitsUntil(e)), !e.paidOn && (pay ? amountNote(e.split) : learnedNote(e.bill || e.sub))], right: (pay ? '+' : '') + dollars(e.cents), rightCls: pay ? 'in' : '', cls: e.paidOn ? 'done' : '', go: open });
 }
 
 // `back` is where to go afterward. A new one can start with a category and other values. Without a due day it is only an item in the plan.

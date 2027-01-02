@@ -46,7 +46,7 @@ function pushBills(back) {
       const line = e => {
         const off = u.pushed.includes(e), why = off ? '' : pushLimit(e, u.to), a = byId(data.accounts, e.account);
         const b = row({ title: e.name, icon: off ? 'check' : 'calendar', tone: off ? 'green' : '', right: dollars(e.cents), rightSmall: off ? 'Undo' : 'Push off',
-          small: [off ? 'Pushed to ' + shortDay(e.day) : (e.missed ? 'Was due ' : 'Due ') + shortDay(e.day), e.pushes.length && 'First due ' + shortDay(e.due), waitDays(e) ? 'Can wait until ' + shortDay(waitsUntil(e)) : 'Meant to be paid on time',
+          small: [off ? 'Pushed to ' + shortDay(e.day) : (e.missed ? 'Was due ' : 'Due ') + shortDay(e.day), e.pushes.length && 'First due ' + shortDay(e.due), returnedNote(e), waitDays(e) ? 'Can wait until ' + shortDay(waitsUntil(e)) : 'Meant to be paid on time',
             a && a.set_aside_for && 'Paid from money set aside for ' + a.set_aside_for + ', so this may not free anything to spend'],
           go: () => { if (off) save(e, days => days.slice(0, -1)); else if (why) { asking = asking === id(e) ? '' : id(e); draw(); } else push(e); } });
         b.setAttribute('aria-pressed', String(off));
